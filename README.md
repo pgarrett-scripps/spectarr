@@ -9,6 +9,7 @@ Spectarr brings instrument files, projects, samples, and processing history into
 [Get started](#get-started) · [Documentation](docs/README.md) · [Releases](https://github.com/pgarrett-scripps/spectarr/releases) · [Report a bug](https://github.com/pgarrett-scripps/spectarr/issues)
 
 [![CI](https://github.com/pgarrett-scripps/spectarr/actions/workflows/ci.yml/badge.svg)](https://github.com/pgarrett-scripps/spectarr/actions/workflows/ci.yml)
+[![Latest release](https://img.shields.io/github/v/release/pgarrett-scripps/spectarr)](https://github.com/pgarrett-scripps/spectarr/releases/latest)
 [![Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
 ![Docker](https://img.shields.io/badge/deploy-Docker-2496ED)
 ![SQLite](https://img.shields.io/badge/database-SQLite-0f80cc)
