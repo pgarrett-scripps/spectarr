@@ -15,7 +15,7 @@ Spectarr 0.5.0 simplifies installation, adds an optional native conversion backe
 
 mzMLPy 0.10.1 improves activation metadata, possible precursor charges, chromatogram recognition, and unsupported imzML handling. Spxtacular 0.9.2 corrects MS2 output, native-ID preservation, isotope envelopes, and fragment annotation.
 
-Compatible Python and dashboard dependencies are refreshed, including FastAPI 0.142.4. The source-map-js audit finding is fixed. The Node 26, Python 3.14, Docker 29 CLI, and .NET 10 base images use refreshed immutable digests. Backend dependency automation now uses uv so manifest and lockfile updates travel together.
+Compatible Python and dashboard dependencies are refreshed, including FastAPI 0.165.0 and HTTPX 0.29.0. The dashboard dependency audit reports no known vulnerabilities. The Node 26, Python 3.14, Docker 29 CLI, and .NET 10 base images use refreshed immutable digests. Backend dependency automation now uses uv so manifest and lockfile updates travel together.
 
 ## Upgrading
 

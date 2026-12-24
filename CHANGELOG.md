@@ -10,6 +10,7 @@ All notable changes to Spectarr will be documented in this file. Releases follow
 - Upgrade mzMLPy to 0.10.1 and Spxtacular to 0.9.2 for metadata, MS2 output, and annotation corrections.
 - Refresh compatible Python and dashboard dependencies, fix the source-map-js audit finding, and update immutable runtime image digests.
 - Update dashboard dependencies to clear the December 2026 npm audit advisories.
+- Update the backend to FastAPI 0.165.0, HTTPX 0.29.0, SQLAlchemy 2.1.9, and Starlette 1.10.0, and refresh pinned CI actions.
 - Document that Docker Engine 29.4.2 breaks ProteoWizard conversion, and run conversion checks on a compatible runner.
 - Refresh runtime base images, certifi, and opentelemetry-api to clear fixable image vulnerabilities.
 - Use uv-aware dependency updates for the backend lock and update the pinned setup-uv action.
