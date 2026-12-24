@@ -72,6 +72,24 @@ async def test_running_worker_keeps_lease_when_rebuild_or_project_update_is_reje
     assert (await client.patch(f"/api/v1/projects/{hierarchy['project_id']}", json={"name": "Now safe"})).status_code == 200
 
 
+async def test_stale_worker_cannot_update_a_cancelled_or_retried_job(client, hierarchy):
+    source = await upload(client, hierarchy["run_id"], "retried.mgf")
+    with SessionLocal() as session:
+        job_id = session.scalar(select(Job.id).where(Job.input_artifact_id == source["id"]))
+    url = f"/api/v1/jobs/{job_id}"
+    assert (await client.post(f"{url}/claim")).status_code == 200
+    with SessionLocal() as session:
+        session.get(Job, job_id).state = JobState.CANCELLED
+        session.commit()
+    assert (await client.patch(url, json={"progress": 0.5})).status_code == 409
+    assert (await client.post(f"{url}/retry")).status_code == 200
+    assert (await client.patch(url, json={"state": "failed", "error": "stale"})).status_code == 409
+    retried = (await client.get(url)).json()
+    assert (retried["state"], retried["error"]) == ("queued", None)
+    assert (await client.post(f"{url}/claim")).status_code == 200
+    assert (await client.patch(url, json={"state": "succeeded"})).status_code == 200
+
+
 async def test_worker_cannot_claim_between_idle_check_and_rebuild(client, hierarchy, monkeypatch):
     from spectarr import maintenance
     source = await upload(client, hierarchy["run_id"], "queued.mgf")

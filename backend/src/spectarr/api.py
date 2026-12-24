@@ -1935,7 +1935,9 @@ def update_job(
 ) -> Job:
     job = fetch_or_404(session, Job, job_id)
     worker_id = x_spectarr_worker_id or "anonymous-worker"
-    if job.state == JobState.RUNNING and job.worker_id != worker_id:
+    leased = job.state == JobState.RUNNING and job.worker_id == worker_id
+    # A worker may still be reporting on an attempt that was cancelled or put back in the queue.
+    if not leased and (job.state == JobState.RUNNING or job.attempts):
         raise HTTPException(status.HTTP_409_CONFLICT, "Job is not leased to this worker")
     values = payload.model_dump(exclude_unset=True)
     if (

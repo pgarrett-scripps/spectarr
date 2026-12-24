@@ -132,6 +132,38 @@ class WorkerTests(unittest.TestCase):
             self.assertIn("Unsupported converter 'shell'", api.patches[-1]["error"])
             converter.runner.run.assert_not_called()
 
+    def test_stops_without_failing_a_job_that_was_cancelled_and_retried(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = root / "source.raw"
+            source.write_bytes(b"raw")
+            api = FakeApi(source)
+            api.current_state = "queued"
+            claimed = api.post("/api/v1/jobs/job-1/claim")
+            api.upload_artifact = Mock()
+            stopped_early = []
+
+            def post(path: str, payload=None):
+                if path.endswith("/heartbeat"):
+                    raise WorkerApiError(409, "Job is not leased to this worker")
+                return claimed
+
+            def update(path: str, payload: dict[str, Any]):
+                if "state" in payload:
+                    raise WorkerApiError(409, "Job is not leased to this worker")
+
+            def convert(conversion_request, cancel_event=None, progress=None):
+                stopped_early.append(cancel_event.wait(10))
+                return Mock(status="cancelled", outputs=[], error="Conversion was cancelled")
+
+            api.post = post
+            api.patch = update
+            self.assertTrue(
+                ApiConversionWorker(api, Mock(convert_with_control=convert), heartbeat_seconds=1).process_one()
+            )
+            self.assertEqual(stopped_early, [True])
+            api.upload_artifact.assert_not_called()
+
     def test_maps_api_location_to_host_storage_root(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

@@ -8,6 +8,7 @@ All notable changes to Spectarr will be documented in this file. Releases follow
 - Breaking for API clients: `rawbridge` is the only accepted recipe converter. Omit `converter`, or send `rawbridge` instead of `msconvert`. Stored recipes are migrated automatically and get a new revision.
 - Remove the unreleased `msconvert-rs` recipe settings and the optional native Compose file.
 - Record the rawbridge version, executable checksum, and full conversion report with every derivative.
+- Stop a running conversion promptly when it is cancelled, and keep its worker from failing the job after a quick retry.
 - Compile relative intensity thresholds as a fraction of the base peak.
 - Run conversions as the unprivileged application user, without Spectarr's secrets in the converter environment.
 - Upgrade mzMLPy to 0.10.1 and Spxtacular to 0.9.2 for metadata, MS2 output, and annotation corrections.

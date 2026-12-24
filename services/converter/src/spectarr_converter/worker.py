@@ -154,7 +154,7 @@ class ApiConversionWorker:
         converter: ConversionService,
         worker_id: str | None = None,
         local_storage_root: Path | None = None,
-        heartbeat_seconds: float = 60.0,
+        heartbeat_seconds: float = 10.0,
         shutdown_event: threading.Event | None = None,
     ) -> None:
         self.api = api
@@ -180,7 +180,11 @@ class ApiConversionWorker:
                         return
                     self.api.post(f"/api/v1/jobs/{job_id}/heartbeat")
                 except Exception as error:
-                    heartbeat_errors.append(error)
+                    if isinstance(error, WorkerApiError) and error.status == 409:
+                        # The job was cancelled and retried, or another worker claimed it.
+                        cancelled.set()
+                    else:
+                        heartbeat_errors.append(error)
                     stopped.set()
 
         def report_progress(_phase: str, converter_progress: float) -> None:
@@ -307,10 +311,15 @@ class ApiConversionWorker:
                 return True
             current = self.api.get(f"/api/v1/jobs/{job_id}")
             if current.get("state") != "cancelled":
-                self.api.patch(
-                    f"/api/v1/jobs/{job_id}",
-                    {"state": "failed", "error": str(conversion_error)[:10000]},
-                )
+                try:
+                    self.api.patch(
+                        f"/api/v1/jobs/{job_id}",
+                        {"state": "failed", "error": str(conversion_error)[:10000]},
+                    )
+                except WorkerApiError as update_error:
+                    # The job now belongs to its next attempt.
+                    if update_error.status != 409:
+                        raise
         return True
 
     def run_forever(self, poll_seconds: float = 3.0) -> None:
@@ -372,7 +381,7 @@ def main() -> int:
         converter,
         worker_id,
         Path(local_storage_value) if local_storage_value else None,
-        float(os.getenv("SPECTARR_HEARTBEAT_SECONDS", "60")),
+        float(os.getenv("SPECTARR_HEARTBEAT_SECONDS", "10")),
         shutdown_event,
     )
     if args.once:
