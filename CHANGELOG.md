@@ -9,6 +9,7 @@ All notable changes to Spectarr will be documented in this file. Releases follow
 - Keep native profiles out of the ProteoWizard settings editor so their preservation policies cannot be discarded.
 - Upgrade mzMLPy to 0.10.1 and Spxtacular to 0.9.2 for metadata, MS2 output, and annotation corrections.
 - Refresh compatible Python and dashboard dependencies, fix the source-map-js audit finding, and update immutable runtime image digests.
+- Update dashboard dependencies to clear the December 2026 npm audit advisories.
 - Use uv-aware dependency updates for the backend lock and update the pinned setup-uv action.
 
 - Use Spectarr consistently in the public introduction, dashboard labels, browser title, and API title.
