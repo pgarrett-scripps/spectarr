@@ -2,7 +2,7 @@ alembic==1.20.0
 annotated-doc==0.0.5
 annotated-types==0.8.0
 anyio==4.15.1
-certifi==2026.7.22
+certifi==2026.11.20
 cffi==2.1.1
 charset-normalizer==3.5.2
 click==8.5.0
@@ -27,7 +27,7 @@ numba==0.67.0
 numpy==2.5.4
 openmassspec-io==1.5.5
 openmassspec==1.5.5
-opentelemetry-api==1.45.1
+opentelemetry-api==1.46.2
 packaging==26.3
 paftacular==2.0.1
 pandas==3.0.6

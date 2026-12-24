@@ -10,7 +10,7 @@ services:
         spxtacular_source: ${SPECTARR_SPXTACULAR_SOURCE:-../spxtacular}
       args:
         SPECTARR_INSTALL_OPENMASSSPEC: ${SPECTARR_INSTALL_OPENMASSSPEC:-true}
-        SPECTARR_DOTNET_RUNTIME_IMAGE: ${SPECTARR_DOTNET_RUNTIME_IMAGE:-mcr.microsoft.com/dotnet/runtime:10.0@sha256:b89586dc17781f25531909993658aa8161205ae38b8cec8847df4a8221a403d5}
+        SPECTARR_DOTNET_RUNTIME_IMAGE: ${SPECTARR_DOTNET_RUNTIME_IMAGE:-mcr.microsoft.com/dotnet/runtime:10.0@sha256:5248d1fe87c7a74753b99db96a1509850cd22329285e614a2b58a21956ab785d}
     environment:
       SPECTARR_ENVIRONMENT: ${SPECTARR_ENVIRONMENT:-development}
       SPECTARR_DATABASE_URL: sqlite:////data/spectarr.db
