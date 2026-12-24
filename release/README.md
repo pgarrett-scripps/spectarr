@@ -171,6 +171,7 @@ docker compose logs --tail=100 spectarr
 | Storage identity mismatch | Restore the expected storage mount before restarting. Do not remove markers just to bypass the check. |
 | Port already in use | Set `SPECTARR_PORT` or `SPECTARR_MCP_PORT` to a free port in `.env`. |
 | Unknown `--wait` option | Update to a current Docker Compose v2 plugin. |
+| Conversion fails with `wine: socket : Function not implemented` | Docker Engine 29.4.2 blocks 32-bit networking calls that Wine needs. Update Docker Engine to 29.4.3 or later. |
 | Conversion is slow on first use | Docker may still be pulling the vendor image. Inspect worker logs and available disk space. |
 
 [All documentation](https://github.com/pgarrett-scripps/spectarr/blob/main/docs/README.md) · [Report a problem](https://github.com/pgarrett-scripps/spectarr/issues)
