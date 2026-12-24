@@ -7,7 +7,7 @@ import threading
 import unittest
 from pathlib import Path
 from typing import Any
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 
 from spectarr_converter.models import ConversionResult, OutputArtifact
 from spectarr_converter.service import ConversionService
@@ -164,6 +164,27 @@ class WorkerTests(unittest.TestCase):
             self.assertEqual(stopped_early, [True])
             api.upload_artifact.assert_not_called()
 
+    def test_removes_scratch_when_a_progress_update_finds_the_lease_gone(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = root / "source.raw"
+            source.write_bytes(b"raw")
+            api = FakeApi(source)
+            api.current_state = "queued"
+
+            def update(path: str, payload: dict[str, Any]):
+                if payload != {"progress": 0.1}:
+                    raise WorkerApiError(409, "Job is not leased to this worker")
+
+            def run(source, output_dir, recipe, source_name, cancel_event, progress):
+                (output_dir / "partial.mzML").write_bytes(b"partial")
+                progress("converting", 0.5)
+
+            api.patch = update
+            converter = ConversionService(root / "scratch", (root,), runner=Mock(run=run))
+            self.assertTrue(ApiConversionWorker(api, converter).process_one())
+            self.assertEqual(list((root / "scratch").iterdir()), [])
+
     def test_maps_api_location_to_host_storage_root(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -209,6 +230,32 @@ class WorkerTests(unittest.TestCase):
                 with self.assertRaises(KeyboardInterrupt):
                     worker.run_forever(0.5)
         sleep.assert_called_once_with(1.0)
+
+    def test_requests_and_uploads_wait_out_maintenance(self) -> None:
+        api = HttpWorkerApi("http://spectarr.test")
+        busy = HTTPError("http://spectarr.test", 503, "Maintenance", {}, io.BytesIO(b"busy"))
+        accepted = MagicMock()
+        accepted.__enter__.return_value.read.return_value = b'{"ok": true}'
+        with patch("spectarr_converter.worker.time.sleep") as sleep:
+            with patch("spectarr_converter.worker.request.urlopen", side_effect=[busy, accepted]):
+                self.assertEqual(api.patch("/api/v1/jobs/1", {"progress": 0.5}), {"ok": True})
+            connections = [Mock(), Mock()]
+            for connection, status in zip(connections, (503, 201), strict=True):
+                connection.getresponse.return_value = Mock(status=status, read=Mock(return_value=b'{"id": "a"}'))
+            with tempfile.NamedTemporaryFile() as output:
+                output.write(b"mzml")
+                output.flush()
+                with patch("spectarr_converter.worker.http.client.HTTPConnection", side_effect=connections):
+                    self.assertEqual(api.upload_artifact("/upload", Path(output.name), {}), {"id": "a"})
+        self.assertEqual(sleep.call_count, 2)
+
+    def test_maintenance_wait_is_bounded(self) -> None:
+        api = HttpWorkerApi("http://spectarr.test")
+        busy = HTTPError("http://spectarr.test", 503, "Maintenance", {}, io.BytesIO(b"busy"))
+        with patch("spectarr_converter.worker.MAINTENANCE_WAIT_SECONDS", 0.0):
+            with patch("spectarr_converter.worker.request.urlopen", side_effect=[busy]):
+                with self.assertRaises(WorkerApiError):
+                    api.post("/api/v1/jobs/1/heartbeat")
 
     def test_http_authentication_errors_remain_fatal(self) -> None:
         worker = ApiConversionWorker(Mock(), Mock())

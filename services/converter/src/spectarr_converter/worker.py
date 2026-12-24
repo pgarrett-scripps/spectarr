@@ -14,6 +14,7 @@ import sys
 import threading
 import time
 import uuid
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Protocol
 from urllib import error, parse, request
@@ -22,11 +23,30 @@ from . import __version__
 from .models import ConversionRequest, ConversionResult
 from .service import ConversionService
 
+MAINTENANCE_WAIT_SECONDS = 600.0
+
 
 class WorkerApiError(RuntimeError):
     def __init__(self, status: int, message: str) -> None:
         self.status = status
         super().__init__(message)
+
+
+def _wait_out_maintenance(send: Callable[[], Any]) -> Any:
+    """Repeat a request the API refused because a storage cleanup or backup holds the lock.
+
+    The API sends these 503 responses before it changes anything, so repeating is safe.
+    """
+    deadline = time.monotonic() + MAINTENANCE_WAIT_SECONDS
+    delay = 1.0
+    while True:
+        try:
+            return send()
+        except WorkerApiError as api_error:
+            if api_error.status != 503 or time.monotonic() + delay > deadline:
+                raise
+        time.sleep(delay)
+        delay = min(delay * 2, 10.0)
 
 
 class WorkerApi(Protocol):
@@ -79,6 +99,9 @@ class HttpWorkerApi:
         if self.worker_id:
             headers["X-Spectarr-Worker-Id"] = self.worker_id
         api_request = request.Request(url, data=body, headers=headers, method=method)
+        return _wait_out_maintenance(lambda: self._send(api_request))
+
+    def _send(self, api_request: request.Request) -> Any:
         try:
             with request.urlopen(api_request, timeout=self.timeout_seconds) as response:
                 content = response.read()
@@ -90,6 +113,9 @@ class HttpWorkerApi:
         return json.loads(content) if content else None
 
     def upload_artifact(self, path: str, file_path: Path, fields: dict[str, str]) -> Any:
+        return _wait_out_maintenance(lambda: self._upload(path, file_path, fields))
+
+    def _upload(self, path: str, file_path: Path, fields: dict[str, str]) -> Any:
         boundary = f"spectarr-{uuid.uuid4().hex}"
         parameter_separator = chr(59)
         field_parts = [
@@ -139,7 +165,10 @@ class HttpWorkerApi:
             response = connection.getresponse()
             content = response.read()
             if response.status >= 400:
-                raise RuntimeError(f"Artifact upload returned {response.status}: {content.decode(errors='replace')}")
+                raise WorkerApiError(
+                    response.status,
+                    f"Artifact upload returned {response.status}: {content.decode(errors='replace')}",
+                )
             return json.loads(content) if content else None
         finally:
             connection.close()
@@ -192,7 +221,12 @@ class ApiConversionWorker:
             mapped = min(0.85, 0.1 + max(0.0, min(converter_progress, 1.0)) * 0.75)
             if mapped < last_progress + 0.02 and mapped < 0.85:
                 return
-            self.api.patch(f"/api/v1/jobs/{job_id}", {"progress": mapped})
+            try:
+                self.api.patch(f"/api/v1/jobs/{job_id}", {"progress": mapped})
+            except WorkerApiError as update_error:
+                if update_error.status == 409:
+                    cancelled.set()
+                raise
             last_progress = mapped
 
         heartbeat_thread = threading.Thread(target=heartbeat, daemon=True)

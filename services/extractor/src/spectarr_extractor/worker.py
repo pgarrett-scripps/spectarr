@@ -10,6 +10,7 @@ import socket
 import sys
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Protocol
 from urllib import error, parse, request
@@ -18,11 +19,30 @@ from . import __version__
 from .models import ExtractionResult, SpectrumObservation
 from .providers import ProviderRegistry
 
+MAINTENANCE_WAIT_SECONDS = 600.0
+
 
 class ApiError(RuntimeError):
     def __init__(self, status: int, detail: str) -> None:
         self.status = status
         super().__init__(detail)
+
+
+def _wait_out_maintenance(send: Callable[[], Any]) -> Any:
+    """Repeat a request the API refused because a storage cleanup or backup holds the lock.
+
+    The API sends these 503 responses before it changes anything, so repeating is safe.
+    """
+    deadline = time.monotonic() + MAINTENANCE_WAIT_SECONDS
+    delay = 1.0
+    while True:
+        try:
+            return send()
+        except ApiError as api_error:
+            if api_error.status != 503 or time.monotonic() + delay > deadline:
+                raise
+        time.sleep(delay)
+        delay = min(delay * 2, 10.0)
 
 
 class WorkerApi(Protocol):
@@ -81,6 +101,9 @@ class HttpWorkerApi:
         if self.worker_token:
             headers["X-Spectarr-Worker-Token"] = self.worker_token
         api_request = request.Request(url, data=body, headers=headers, method=method)
+        return _wait_out_maintenance(lambda: self._send(api_request))
+
+    def _send(self, api_request: request.Request) -> Any:
         try:
             with request.urlopen(api_request, timeout=self.timeout_seconds) as response:
                 content = response.read()
