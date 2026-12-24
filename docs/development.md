@@ -4,12 +4,12 @@ For a normal installation, use the [published container](../release/README.md). 
 
 ## Build from source
 
-Source builds require sibling `msconvert-cli`, `mzmlpy`, and `spxtacular` repositories at the revisions listed in `DEPENDENCIES.env`. CI also applies `release/dependency-patches/msconvert-cli-sage.patch` to the pinned converter checkout. Inspect existing changes before applying it to a working checkout.
+Source builds require sibling `rawbridge`, `mzmlpy`, and `spxtacular` repositories at the revisions listed in `DEPENDENCIES.env`. The image build compiles rawbridge, so no Rust toolchain is needed on the host.
 
 ```text
 Repos/
 ├── spectarr/
-├── msconvert-cli/
+├── rawbridge/
 ├── mzmlpy/
 └── spxtacular/
 ```
@@ -48,9 +48,9 @@ SPECTARR_RUN_E2E=true scripts/ci-integration.sh
 
 This creates a separate test installation. The [release checklist](release-checklist.md) covers packaging, vendor acceptance, backup restoration, and promotion of a tested image.
 
-Set `SPECTARR_MSCONVERT_RS_TEST_BINARY` to an absolute path for a compatible Linux native executable to include native conversion in the container rehearsal. The optional override mounts the executable read-only. The smoke test checks source identity, 64-bit recipe defaults, native provenance, and the final downloadable artifact checksum. The same variable enables the converter service's five native binary integration tests.
+The container checks convert with the rawbridge built into the image. To include real conversions in the converter service tests, set `SPECTARR_RAWBRIDGE_TEST_BINARY` to the absolute path of a rawbridge executable.
 
-After dependency updates, run `uv lock --project backend` and `python3 scripts/check_dependencies.py --write`, then repeat the checks above. `DEPENDENCIES.env` pins the exact reader source releases. Supply matching checkout paths through `MSCONVERT_CLI_SOURCE`, `MZMLPY_SOURCE`, and `SPXTACULAR_SOURCE` for `make test`, or the corresponding `SPECTARR_*_SOURCE` variables for Docker builds.
+After dependency updates, run `uv lock --project backend` and `python3 scripts/check_dependencies.py --write`, then repeat the checks above. `DEPENDENCIES.env` pins the exact converter and reader sources. Supply matching checkout paths through `MZMLPY_SOURCE` and `SPXTACULAR_SOURCE` for `make test`. Docker builds use `SPECTARR_RAWBRIDGE_SOURCE`, `SPECTARR_MZMLPY_SOURCE`, and `SPECTARR_SPXTACULAR_SOURCE`.
 
 ## Endpoints
 

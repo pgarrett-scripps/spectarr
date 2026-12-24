@@ -3,7 +3,6 @@
 BACKEND_PYTHON := $(if $(wildcard backend/.venv/bin/python),cd backend && .venv/bin/python,cd backend && uv run --locked --extra dev --extra sdrf python)
 BACKEND_PYTEST := $(if $(wildcard backend/.venv/bin/pytest),cd backend && .venv/bin/pytest,cd backend && uv run --locked --extra dev --extra sdrf pytest)
 SERVICE_PYTHON := services/.venv/bin/python
-MSCONVERT_CLI_SOURCE ?= ../msconvert-cli
 MZMLPY_SOURCE ?= ../mzmlpy
 SPXTACULAR_SOURCE ?= ../spxtacular
 RELEASE_ENV ?= release/.env
@@ -42,10 +41,9 @@ frontend-test:
 
 services-install:
 	uv venv --allow-existing --python 3.14 services/.venv
-	test -f "$(MSCONVERT_CLI_SOURCE)/pyproject.toml"
 	test -f "$(MZMLPY_SOURCE)/pyproject.toml"
 	test -f "$(SPXTACULAR_SOURCE)/pyproject.toml"
-	uv pip install --constraint constraints.txt --python $(SERVICE_PYTHON) "$(MSCONVERT_CLI_SOURCE)" "$(MZMLPY_SOURCE)" "$(SPXTACULAR_SOURCE)" services/agent services/converter services/extractor services/mcp services/webhooks
+	uv pip install --constraint constraints.txt --python $(SERVICE_PYTHON) "$(MZMLPY_SOURCE)" "$(SPXTACULAR_SOURCE)" services/agent services/converter services/extractor services/mcp services/webhooks
 
 services-test: services-install
 	PYTHONPATH=services/agent/src $(SERVICE_PYTHON) -m unittest discover -s services/agent/tests

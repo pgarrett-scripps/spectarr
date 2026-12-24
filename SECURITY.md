@@ -14,4 +14,4 @@ We will acknowledge a report within three business days, provide an initial asse
 
 ## Deployment boundary
 
-Spectarr binds published ports to loopback by default. Networked deployments should use HTTPS, strong independent secrets, a rootless Docker-compatible daemon for conversion, scoped API tokens, and a read-only MCP configuration unless writes are explicitly required.
+Spectarr binds published ports to loopback by default. Networked deployments should use HTTPS, strong independent secrets, scoped API tokens, and a read-only MCP configuration unless writes are explicitly required. The container does not need the Docker socket. Do not mount it.

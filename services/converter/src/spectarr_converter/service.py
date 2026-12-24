@@ -1,17 +1,15 @@
-"""Crash-safe adapter around the msconvert-cli package."""
+"""Crash-safe conversion of one source with rawbridge."""
 
 from __future__ import annotations
 
 import gzip
 import hashlib
-import json
 import os
 import re
 import shutil
 import threading
 import time
-import uuid
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Protocol
@@ -21,10 +19,9 @@ from defusedxml.common import DefusedXmlException
 from spxtacular import write_indexed_mzml_gzip
 
 from .models import ConversionRequest, ConversionResult, OutputArtifact, OutputFormat
-from .recipes import Recipe, compile_recipe, get_recipe
+from .recipes import CONVERTER, Recipe, compile_recipe, get_recipe
 
 
-PINNED_DEFAULT_IMAGE = "proteowizard/pwiz-skyline-i-agree-to-the-vendor-licenses:skyline_26.1.0.266-578b175@sha256:448a833eb92eac2ca731f2461c046963c0c2afafb3550b4dfb6fc3914cec7b0e"
 SAFE_JOB_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
 
 
@@ -39,161 +36,21 @@ class ProcessReport:
     tool_version: str | None = None
     cancelled: bool = False
     execution_identity: str | None = None
-    native_report: dict | None = None
+    conversion_report: dict | None = None
 
 
 class ConversionRunner(Protocol):
-    """Boundary used to replace Docker during tests."""
+    """Boundary used to replace rawbridge during tests."""
 
     def run(
         self,
         source: Path,
         output_dir: Path,
         recipe: Recipe,
-        image: str,
         source_name: str | None = None,
         cancel_event: threading.Event | None = None,
         progress: Callable[[str, float], None] | None = None,
     ) -> ProcessReport: ...
-
-
-class MsconvertCliRunner:
-    """Use msconvert-cli for command construction and execute one isolated job."""
-
-    def __init__(
-        self,
-        container_data_root: Path | None = None,
-        docker_data_root: Path | None = None,
-        mount_map: dict[str, str] | None = None,
-    ) -> None:
-        configured_container = os.getenv("SPECTARR_CONTAINER_DATA_ROOT")
-        configured_docker = os.getenv("SPECTARR_DOCKER_DATA_ROOT")
-        self.container_data_root = (container_data_root or Path(configured_container)).resolve() if (
-            container_data_root or configured_container
-        ) else None
-        self.docker_data_root = (docker_data_root or Path(configured_docker)).resolve() if (
-            docker_data_root or configured_docker
-        ) else None
-        if (self.container_data_root is None) != (self.docker_data_root is None):
-            raise ValueError("Both container and Docker data roots must be configured together")
-        if mount_map is None and container_data_root is not None and docker_data_root is not None:
-            mount_map = {str(self.container_data_root): str(self.docker_data_root)}
-        self.mount_map = self._resolve_mount_map(mount_map)
-
-    def _resolve_mount_map(self, mount_map: dict[str, str] | None) -> list[tuple[Path, Path]]:
-        """Build (container path, host path) pairs, most specific mount first."""
-
-        if mount_map is None:
-            configured = os.getenv("SPECTARR_DOCKER_MOUNT_MAP")
-            if configured:
-                try:
-                    mount_map = json.loads(configured)
-                except json.JSONDecodeError as error:
-                    raise ValueError("SPECTARR_DOCKER_MOUNT_MAP must be a JSON object of paths") from error
-                if not isinstance(mount_map, dict):
-                    raise ValueError("SPECTARR_DOCKER_MOUNT_MAP must be a JSON object of paths")
-        if mount_map is None:
-            if self.container_data_root is None or self.docker_data_root is None:
-                return []
-            mount_map = {str(self.container_data_root): str(self.docker_data_root)}
-        pairs = [(Path(container), Path(host)) for container, host in mount_map.items()]
-        return sorted(pairs, key=lambda pair: len(pair[0].parts), reverse=True)
-
-    def run(
-        self,
-        source: Path,
-        output_dir: Path,
-        recipe: Recipe,
-        image: str,
-        source_name: str | None = None,
-        cancel_event: threading.Event | None = None,
-        progress: Callable[[str, float], None] | None = None,
-    ) -> ProcessReport:
-        try:
-            from msconvert_cli.converter import SimplePWizConverter
-        except ImportError as error:
-            raise RuntimeError(
-                "msconvert-cli is not installed. Install the sibling package into this service environment."
-            ) from error
-
-        converter = SimplePWizConverter(docker_image=image)
-        container_name = f"spectarr-msconvert-{uuid.uuid4().hex}"
-        aliases = {source.resolve(): source_name} if source_name else None
-        command = converter.build_docker_command(
-            [source],
-            output_dir,
-            list(recipe.arguments),
-            recipe.config_path,
-            input_names=aliases,
-            read_only_inputs=True,
-            container_name=container_name,
-        )
-        command = self._map_docker_mount_sources(command)
-        command = self._make_input_mounts_read_only(command)
-        command[2:2] = ["--network", "none", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--pids-limit", "512"]
-        completed = converter.execute_command(
-            command,
-            output_dir,
-            cancel_event,
-            progress,
-            container_name=container_name,
-        )
-        return ProcessReport(
-            completed.return_code,
-            completed.stdout,
-            completed.stderr,
-            completed.command,
-            completed.tool_version,
-            completed.cancelled,
-        )
-
-    def _map_docker_mount_sources(self, command: list[str]) -> list[str]:
-        """Translate worker-container paths into paths visible to the host Docker daemon."""
-
-        if not self.mount_map:
-            return list(command)
-        rewritten = list(command)
-        for index, part in enumerate(rewritten[:-1]):
-            if part != "-v":
-                continue
-            pieces = rewritten[index + 1].split(":")
-            source = Path(pieces[0]).resolve()
-            for container_root, host_root in self.mount_map:
-                if source == container_root or source.is_relative_to(container_root):
-                    pieces[0] = str(host_root / source.relative_to(container_root))
-                    rewritten[index + 1] = ":".join(pieces)
-                    break
-        return rewritten
-
-    @staticmethod
-    def _alias_file_mount(command: list[str], source: Path, source_name: str) -> list[str]:
-        """Give a content-addressed file its scientific filename inside Docker."""
-
-        if Path(source_name).name != source_name or source_name in {"", ".", ".."}:
-            raise ValueError("Source name must be a plain filename")
-        rewritten = list(command)
-        expected_mount = f"{source.parent}:/input"
-        expected_argument = f"/input/{source.name}"
-        for index, part in enumerate(rewritten):
-            if part == expected_mount:
-                rewritten[index] = f"{source}:/input/{source_name}"
-            elif part == expected_argument:
-                rewritten[index] = f"/input/{source_name}"
-        return rewritten
-
-    @staticmethod
-    def _make_input_mounts_read_only(command: list[str]) -> list[str]:
-        """Mark input and config mounts read-only while leaving output writable."""
-
-        rewritten = list(command)
-        for index, part in enumerate(rewritten[:-1]):
-            if part != "-v":
-                continue
-            mount = rewritten[index + 1]
-            container_path = mount.rsplit(":", 1)[-1]
-            if container_path.startswith("/input") or container_path == "/config":
-                rewritten[index + 1] = f"{mount}:ro"
-        return rewritten
 
 
 class ConversionService:
@@ -203,17 +60,17 @@ class ConversionService:
         self,
         scratch_root: Path,
         allowed_source_roots: tuple[Path, ...],
-        image: str = PINNED_DEFAULT_IMAGE,
         runner: ConversionRunner | None = None,
-        native_runner: ConversionRunner | None = None,
     ) -> None:
         self.scratch_root = scratch_root.resolve()
         self.allowed_source_roots = tuple(path.resolve() for path in allowed_source_roots)
         if not self.allowed_source_roots:
             raise ValueError("At least one source root is required")
-        self.image = self._validate_pinned_image(image)
-        self.runner = runner or MsconvertCliRunner()
-        self.native_runner = native_runner
+        if runner is None:
+            from .rawbridge import RawbridgeRunner
+
+            runner = RawbridgeRunner()
+        self.runner = runner
 
     def convert(self, request: ConversionRequest) -> ConversionResult:
         return self.convert_with_control(request)
@@ -230,33 +87,21 @@ class ConversionService:
         compiled_arguments: list[str] = []
         job_dir: Path | None = None
         report = ProcessReport(1, "", "")
-        backend = str((request.recipe_definition or {}).get("converter", "msconvert"))
         try:
             recipe = (
                 compile_recipe(request.recipe_definition, request.parameter_overrides)
                 if request.recipe_definition
                 else get_recipe(recipe_name)
             )
-            backend = recipe.converter
             compiled_arguments = list(recipe.arguments)
             source = self._resolve_source(request.source_path)
             job_dir = self._prepare_job_directory(request.job_id)
             output_dir = job_dir / "output"
             output_dir.mkdir(mode=0o700)
-            runtime_recipe = recipe
-            if recipe.config_path:
-                runtime_config = job_dir / "msconvert-config.txt"
-                shutil.copyfile(recipe.config_path, runtime_config)
-                runtime_recipe = replace(recipe, config_path=runtime_config)
-            runner = self.runner
-            if recipe.converter == "msconvert-rs":
-                from .native import NativeMsconvertRunner
-                runner = self.native_runner or NativeMsconvertRunner()
-            report = runner.run(
+            report = self.runner.run(
                 source,
                 output_dir,
-                runtime_recipe,
-                self.image,
+                recipe,
                 request.source_name,
                 cancel_event,
                 progress,
@@ -265,7 +110,7 @@ class ConversionService:
                 raise RuntimeError("Conversion was cancelled")
             if report.return_code != 0:
                 detail = report.stderr.strip() or report.stdout.strip()
-                message = f"{backend} exited with status {report.return_code}"
+                message = f"{CONVERTER} exited with status {report.return_code}"
                 if detail:
                     message = f"{message}: {detail[-4000:]}"
                 raise RuntimeError(message)
@@ -281,13 +126,13 @@ class ConversionService:
                 job_id=request.job_id,
                 status="succeeded",
                 recipe=recipe_name,
-                image=report.execution_identity or ("msconvert-rs" if backend == "msconvert-rs" else self.image),
+                image=report.execution_identity or CONVERTER,
                 started_at=started.isoformat(),
                 finished_at=finished.isoformat(),
                 duration_seconds=round(time.monotonic() - started_clock, 6),
                 converter_version=report.tool_version,
-                converter_backend=backend,
-                converter_report=report.native_report,
+                converter_backend=CONVERTER,
+                converter_report=report.conversion_report,
                 command=list(report.command),
                 arguments=compiled_arguments,
                 outputs=outputs,
@@ -304,13 +149,13 @@ class ConversionService:
                 job_id=request.job_id,
                 status="cancelled" if was_cancelled else "failed",
                 recipe=recipe_name,
-                image=report.execution_identity or ("msconvert-rs" if backend == "msconvert-rs" else self.image),
+                image=report.execution_identity or CONVERTER,
                 started_at=started.isoformat(),
                 finished_at=finished.isoformat(),
                 duration_seconds=round(time.monotonic() - started_clock, 6),
                 converter_version=report.tool_version,
-                converter_backend=backend,
-                converter_report=report.native_report,
+                converter_backend=CONVERTER,
+                converter_report=report.conversion_report,
                 command=list(report.command),
                 arguments=compiled_arguments,
                 stdout=report.stdout,
@@ -421,12 +266,3 @@ class ConversionService:
             for chunk in iter(lambda: stream.read(1024 * 1024), b""):
                 digest.update(chunk)
         return digest.hexdigest()
-
-    @staticmethod
-    def _validate_pinned_image(image: str) -> str:
-        if not image or image.endswith(":latest"):
-            raise ValueError("The ProteoWizard image must use a pinned tag or digest")
-        final_segment = image.rsplit("/", 1)[-1]
-        if ":" not in final_segment and "@sha256:" not in image:
-            raise ValueError("The ProteoWizard image must use a pinned tag or digest")
-        return image

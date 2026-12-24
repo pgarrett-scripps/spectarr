@@ -38,18 +38,18 @@ Set `SPECTARR_KEEP_REHEARSAL=true` to retain the temporary installation for insp
 
 ## Vendor conversion acceptance
 
-The portable gate does not download proprietary vendor fixtures or accept ProteoWizard licenses on behalf of a user. Before promoting a release candidate to stable, run this matrix on an authorized x86-64 host:
+The portable gate does not include vendor files. Before promoting a release candidate to stable, run this matrix on an x86-64 host that has them:
 
 1. Thermo RAW file conversion to mzML, mzXML, MGF, and MS2
 2. One large vendor RAW file that exercises the OpenMassSpec fallback path
-3. One atomic Bruker `.d` directory acquisition
+3. One atomic Bruker `.d` directory acquisition, converted to mzML
 4. Cancellation of a running conversion, followed by retry
 5. Checksum verification after authenticated download
 6. Storage reclamation and regeneration of one derivative
 
 Record fixture names, tool and image versions, output checksums, spectrum counts, and any parser warnings in `docs/acceptance-testing.md`.
 
-Run the reusable matrix with `scripts/vendor-acceptance.py`. It fails unless the four Thermo formats, large-RAW fallback, atomic Bruker import, cancellation and retry, downloads, reclamation, and regeneration all succeed.
+Run the reusable matrix with `scripts/vendor-acceptance.py`. It fails unless the four Thermo formats, large-RAW fallback, atomic Bruker import and conversion, rawbridge provenance, cancellation and retry, downloads, reclamation, and regeneration all succeed.
 
 ## Manual operational review
 
@@ -57,7 +57,7 @@ Run the reusable matrix with `scripts/vendor-acceptance.py`. It fails unless the
 - Confirm the unsigned Windows MSI and its checksum are attached, and confirm that the release notes identify the installer as unsigned.
 - Confirm production ports bind to loopback unless remote exposure was explicitly configured.
 - Confirm first startup generates independent, strong application and worker secrets under the durable data directory.
-- Confirm the converter uses a rootless Docker-compatible socket when available.
+- Confirm the release Compose file does not mount the Docker socket.
 - Confirm a restored database and storage tree can be started independently of the active installation.
 - Confirm the release archive includes the optional backup Compose override and managed backup guide.
 - Confirm the release archive includes the reliability and recovery guide, and that restore verification mode leaves processing and outbound workers stopped.

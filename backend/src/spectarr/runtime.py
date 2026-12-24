@@ -5,7 +5,6 @@ import os
 import re
 import secrets
 import signal
-import socket
 import subprocess
 import sys
 import tempfile
@@ -22,22 +21,20 @@ STORAGE_IDENTITY_FILE = "storage-id"
 NETWORK_FILESYSTEM_TYPES = frozenset({"cifs", "smb3", "smbfs", "nfs", "nfs4", "fuse.sshfs", "9p"})
 
 
-def process_commands() -> list[tuple[str, list[str], bool]]:
+def process_commands() -> list[tuple[str, list[str]]]:
     commands = [
         (
             "spectrum reader",
             ["spectarr-spectrum-server", "--host", "127.0.0.1", "--port", "8002"],
-            False,
         ),
         (
             "API",
             ["uvicorn", "spectarr.main:app", "--host", "0.0.0.0", "--port", "8000"],
-            False,
         ),
-        ("converter", ["spectarr-converter-worker"], True),
-        ("extractor", ["spectarr-extractor-worker"], False),
-        ("webhooks", ["spectarr-webhook-worker"], False),
-        ("MCP", ["spectarr-mcp"], False),
+        ("converter", ["spectarr-converter-worker"]),
+        ("extractor", ["spectarr-extractor-worker"]),
+        ("webhooks", ["spectarr-webhook-worker"]),
+        ("MCP", ["spectarr-mcp"]),
     ]
 
     if os.getenv("SPECTARR_RESTORE_MODE", "false").lower() in {"true", "1"}:
@@ -45,8 +42,8 @@ def process_commands() -> list[tuple[str, list[str], bool]]:
     return commands
 
 
-def child_identity(run_as_root: bool) -> dict[str, int]:
-    if run_as_root or os.geteuid() != 0:
+def child_identity() -> dict[str, int]:
+    if os.geteuid() != 0:
         return {}
     return {
         "user": int(os.getenv("SPECTARR_UID", "1000")),
@@ -128,63 +125,6 @@ def prepare_runtime_secrets(data_root: Path = DATA_ROOT) -> Path:
     _write_runtime_secrets(path, resolved)
     os.environ.update(resolved)
     return path
-
-
-def _container_mount_map(mounts: object, data_root: Path = DATA_ROOT) -> dict[str, str]:
-    if not isinstance(mounts, list):
-        raise RuntimeError("Docker returned an invalid mount description")
-    mapping: dict[str, str] = {}
-    for mount in mounts:
-        if not isinstance(mount, dict):
-            continue
-        destination = mount.get("Destination")
-        source = mount.get("Source")
-        if not isinstance(destination, str) or not destination.startswith("/"):
-            continue
-        if isinstance(source, str) and source.startswith("/"):
-            mapping[destination] = source
-    if str(data_root) not in mapping:
-        raise RuntimeError(f"Could not find the {data_root} mount in the Spectarr container")
-    return mapping
-
-
-def prepare_docker_mount_map(data_root: Path = DATA_ROOT) -> dict[str, str]:
-    configured_map = os.getenv("SPECTARR_DOCKER_MOUNT_MAP")
-    if configured_map:
-        try:
-            mapping = json.loads(configured_map)
-        except json.JSONDecodeError as exc:
-            raise RuntimeError("SPECTARR_DOCKER_MOUNT_MAP must be a JSON object of paths") from exc
-        if not isinstance(mapping, dict):
-            raise RuntimeError("SPECTARR_DOCKER_MOUNT_MAP must be a JSON object of paths")
-        return mapping
-    configured_root = os.getenv("SPECTARR_DOCKER_DATA_ROOT")
-    if configured_root:
-        mapping = {str(data_root): configured_root}
-        os.environ["SPECTARR_DOCKER_MOUNT_MAP"] = json.dumps(mapping, sort_keys=True)
-        return mapping
-    container_reference = os.getenv("SPECTARR_CONTAINER_ID") or socket.gethostname()
-    try:
-        completed = subprocess.run(
-            ["docker", "inspect", container_reference, "--format", "{{json .Mounts}}"],
-            check=True,
-            capture_output=True,
-            text=True,
-            timeout=10,
-        )
-        mapping = _container_mount_map(json.loads(completed.stdout), data_root)
-    except (OSError, subprocess.SubprocessError, json.JSONDecodeError, RuntimeError) as exc:
-        raise RuntimeError(
-            "Could not discover the host Docker mount for /data. Confirm that the Docker socket is "
-            "mounted, or set SPECTARR_DOCKER_DATA_ROOT explicitly."
-        ) from exc
-    os.environ["SPECTARR_DOCKER_MOUNT_MAP"] = json.dumps(mapping, sort_keys=True)
-    os.environ["SPECTARR_DOCKER_DATA_ROOT"] = mapping[str(data_root)]
-    return mapping
-
-
-def prepare_docker_data_root(data_root: Path = DATA_ROOT) -> Path:
-    return Path(prepare_docker_mount_map(data_root)[str(data_root)])
 
 
 def _read_identity(path: Path) -> str | None:
@@ -307,8 +247,6 @@ def main() -> int:
     verify_storage_identity()
     warn_if_database_on_network_filesystem()
     prepare_runtime_secrets()
-    if os.getenv("SPECTARR_RESTORE_MODE", "false").lower() not in {"true", "1"}:
-        prepare_docker_mount_map()
     os.environ["HOME"] = "/tmp/spectarr-home"
     os.environ.setdefault("SPECTARR_API_URL", API_URL)
     os.environ.setdefault("SPECTARR_URL", API_URL)
@@ -325,12 +263,12 @@ def main() -> int:
     signal.signal(signal.SIGINT, stop)
     commands = process_commands()
     try:
-        for name, command, run_as_root in commands[:2]:
-            process = subprocess.Popen(command, **child_identity(run_as_root))
+        for name, command in commands[:2]:
+            process = subprocess.Popen(command, **child_identity())
             children.append((name, process))
         wait_for_api(children[1][1])
-        for name, command, run_as_root in commands[2:]:
-            process = subprocess.Popen(command, **child_identity(run_as_root))
+        for name, command in commands[2:]:
+            process = subprocess.Popen(command, **child_identity())
             children.append((name, process))
         while not stopping:
             for name, process in children:

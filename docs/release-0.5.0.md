@@ -1,56 +1,46 @@
-# Spectarr 0.5.0 candidate
+# Spectarr 0.5.0 acceptance
 
-Validated October 11, 2026. This candidate completes the installation and branding work, adds explicit native conversion, and refreshes compatible dependencies. Sagearr remains separate and unchanged.
-
-## Completed work
-
-- Consistent Spectarr labels, a shorter introduction, screenshots, and installation and first-import guides.
-- Independent MCP loopback binding, exact HTTPS origin configuration, persistent generated secrets, and missing-socket detection.
-- Optional native executable mount with capability checks, strict recipe validation, preservation policies, cancellation, and source and output hashes.
-- Native 64-bit intensity defaults survive creation, updates, and queued snapshots. The dashboard identifies native profiles and prevents the ProteoWizard editor from discarding native policies.
-- mzMLPy 0.10.1 and Spxtacular 0.9.2 are pinned by source revision. Backend, dashboard, compatible service dependencies, runtime image digests, and the setup-uv action are updated.
-- The backend uses uv-aware Dependabot updates. Production constraints match the backend lock.
-- Version surfaces, release notes, the acquisition-agent wheel, and the optional native Compose file are prepared for 0.5.0.
+Validated December 24, 2026. This release replaces ProteoWizard with rawbridge and supersedes the October candidate, which was never published.
 
 ## Verification
 
 | Check | Result |
 | --- | --- |
-| Backend | 249 passed, 89.08% coverage, Ruff and configured mypy checks passed |
-| Dashboard | 132 passed in the full suite, type checks, lint, and production build passed |
-| Additional dashboard regression | 25 focused API and automation checks passed, including the added converter-identity check |
+| Backend | 233 passed, 89.17% coverage, Ruff and configured mypy checks passed |
+| Dashboard | 131 passed, type checks, lint, and production build passed |
+| Converter | 45 passed, including the checks that run the real rawbridge executable |
+| Extractor, MCP, webhooks | 36, 32, and 20 passed |
 | Acquisition agent | 43 passed, one platform-specific check skipped |
-| Converter | 46 passed, including all five optional real native-binary checks |
-| Extractor, MCP, webhooks | 35, 32, and 20 passed respectively |
-| Version and dependency consistency | Passed |
-| Release Compose and optional native override | Validated with actual Docker Compose interpolation |
-| Initial container integration | Simulated acquisition uploads, interruption and restart recovery, external inventory, native and ProteoWizard conversion, checksum verification, MCP, webhooks, backup and restore passed |
-| Initial browser integration | 11 passed, including managed backup settings, 15 opt-in checks skipped |
-| Final image release rehearsal | Fresh installation through release Compose, both conversion backends, provenance, downloads, maintenance, concurrent ingestion, restart, independent backup verification and restore passed |
-| Final image browser checks | 10 passed, 16 opt-in checks skipped |
-| Release packaging | Acquisition-agent wheel and local archive built, archive contents and SHA-256 verified |
+| Vendor files | Thermo, large RAW fallback, and Bruker conversions passed, with cancellation, retry, downloads, reclamation, and regeneration |
+| Independent counts | Spectrum counts matched the converted XML for all three acquisitions, and the vendor database for Bruker |
+| Release rehearsal | Installation, restart, concurrent ingestion, maintenance, backup, and independent restore passed |
+| Browser checks | 10 passed locally with 16 opt-in checks skipped, 11 passed in hosted CI with 15 skipped |
 
-The full dashboard run preceded one additional test-only change. The focused run includes that new test and the existing client and automation tests. No application code changed after the final image build.
+The vendor rehearsal passed every stage up to the browser checks. Those could not start because the matching Playwright browser was not installed on the test machine. A second rehearsal of the same image, without vendor files and with an installed headless browser, passed in full.
 
-The initial integration image was `sha256:fd904761c1ca5a29c3db0fbedf46ff187ddd08e131e7203ea291cdc7dc627d6e`. The final candidate adds the native-profile editor protection and the available liblzma5 security update:
+Tested image, built from `1847a8e54c0c11c279f1c0d35cbe07c3accdcc3f`:
 
 ```text
-spectarr:0.5.0-candidate
-sha256:026d4689a3837d418cee4e48256eadac36bd0a64a5ba8a4e1300ce8e951e3cee
+sha256:9fee8829b6bace6341002292dc4c0f7d9cb223f7bc3dd946e04be649f28864ae
 ```
 
-The initial sandboxed backend attempt was interrupted after fixture timeouts. The complete backend result above comes from the unrestricted local test run.
+The release workflow builds its own image from the tagged source, then runs the portable rehearsal against that exact digest before promoting it.
+
+## Comparison with ProteoWizard
+
+The small Thermo file was converted by both rawbridge and the ProteoWizard version used in 0.4.0. All 10 spectra and all 26,390 peaks had identical m/z and intensity values. No ProteoWizard reference from the same source was available for the large RAW or Bruker files. Their spectrum counts match earlier acceptance runs, but their peaks were not compared.
+
+## Problems found and fixed
+
+- Cancelling a running conversion and retrying it at once could let the old worker mark the retried job as failed.
+- Storage cleanup or a backup could fail a conversion or metadata job that was already running. Workers now wait for it to finish.
 
 ## Security evidence
 
-The dashboard audit reported zero vulnerabilities. The final image Python audit reported no known vulnerabilities in the audited distributions. Local Spectarr and msconvert-cli source packages are excluded from the PyPI advisory lookup.
+The image scan reported no fixable findings and no critical findings. It listed 68 low, 74 medium, 53 high, and 19 unknown-severity findings without available fixes. That does not establish that they are harmless. The Python audit reported no known vulnerabilities. Local Spectarr packages are excluded from that lookup.
 
-The final image scan reported 61 low, 58 medium, 44 high, and one unknown-severity finding, with no available fixes reported and no critical findings. The two fixable liblzma5 findings from the first image were resolved. This meets the existing image audit gate. It does not establish that the remaining findings are harmless. The ProteoWizard vendor image was not rescanned in this pass and retains its previously documented limitations.
+Checksums, counts, dependency pins, and the scan summary are in [acceptance-0.5.0.json](acceptance-0.5.0.json).
 
-Exact image identity, dependency pins, native executable identity, and scan summary are in [acceptance-0.5.0.json](acceptance-0.5.0.json).
+## Limits
 
-## Publication gates
-
-The candidate has not been published or deployed to an existing installation. Before public promotion, run the existing hosted release workflow against the final source revision, including Windows installer testing and the exact candidate image rehearsal. Repeat the full real-vendor qualification matrix on an authorized host. The local native checks and simulated acquisition tests do not qualify every vendor mode or instrument.
-
-The opt-in extended GUI and live PRIDE download suites were not enabled. The final release rehearsal uses isolated local data and does not access an existing library.
+These files do not cover every vendor, instrument, or acquisition mode. The opt-in extended GUI and live PRIDE download checks were not run.

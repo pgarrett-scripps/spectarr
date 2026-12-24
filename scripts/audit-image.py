@@ -27,7 +27,7 @@ def main():
     ])
     packages = json.loads(subprocess.check_output(["docker", "run", "--rm", "--entrypoint", "python", image, "-c", code], text=True))
     (output / "packages.json").write_text(json.dumps(packages, indent=2))
-    excluded = [p for p in packages if p["name"].startswith("spectarr") or p["name"] == "msconvert-cli"]
+    excluded = [p for p in packages if p["name"].startswith("spectarr")]
     (output / "local-source-packages.json").write_text(json.dumps(excluded, indent=2))
     requirements = output / "requirements.txt"
     requirements.write_text("".join(f"{p['name']}=={p['version']}\n" for p in packages if p not in excluded))

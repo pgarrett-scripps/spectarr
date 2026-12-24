@@ -68,7 +68,7 @@ def ensure_builtin_profiles(session: Session) -> list[ConversionRecipe]:
         if profile is None:
             profile = ConversionRecipe(
                 **definition,
-                converter="msconvert",
+                converter="rawbridge",
                 revision=1,
                 system=True,
                 enabled=True,

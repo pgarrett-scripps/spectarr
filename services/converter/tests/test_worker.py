@@ -7,9 +7,10 @@ import threading
 import unittest
 from pathlib import Path
 from typing import Any
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 
 from spectarr_converter.models import ConversionResult, OutputArtifact
+from spectarr_converter.service import ConversionService
 from spectarr_converter.worker import ApiConversionWorker, HttpWorkerApi, WorkerApiError
 
 
@@ -24,12 +25,12 @@ class FakeConverter:
             job_id=conversion_request.job_id,
             status="succeeded",
             recipe=conversion_request.recipe,
-            image="pwiz:1",
+            image="rawbridge@sha256:1",
             started_at="start",
             finished_at="finish",
             duration_seconds=1.0,
             converter_version="1.2.0",
-            command=["docker", "run", "pwiz:1"],
+            command=["rawbridge", "convert"],
             outputs=[OutputArtifact(str(self.output), "mzML", self.output.stat().st_size, "a" * 64)],
             scratch_path=str(self.output.parent),
         )
@@ -60,7 +61,7 @@ class FakeApi:
             return {
                 "id": "recipe-1",
                 "name": "archival-mzml-v1",
-                "converter": "msconvert",
+                "converter": "rawbridge",
                 "converter_version": None,
                 "output_format": "mzML",
                 "parameters": {},
@@ -108,28 +109,81 @@ class WorkerTests(unittest.TestCase):
             self.assertEqual(api.patches[-1]["output_artifact_id"], "output-1")
             metadata = __import__("json").loads(api.upload[2]["metadata_json"])
             self.assertEqual(metadata["converter_library_version"], "1.2.0")
-            self.assertEqual(metadata["converter_command"], ["docker", "run", "pwiz:1"])
+            self.assertEqual(metadata["converter_command"], ["rawbridge", "convert"])
             self.assertEqual(metadata["container_format"], "plain")
 
-    def test_unknown_recipe_marks_job_failed(self) -> None:
+    def test_failed_conversion_marks_job_failed(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             source = root / "source.raw"
             source.write_bytes(b"raw")
-            output = root / "source.mzML"
-            output.write_text("<mzML></mzML>")
             api = FakeApi(source)
             original_get = api.get
 
             def get(path: str, query=None):
                 if path.startswith("/api/v1/recipes/"):
-                    return {"id": "recipe-1", "name": "custom-shell-args", "converter": "shell"}
+                    return {"id": "recipe-1", "name": "custom", "converter": "shell", "output_format": "mzML"}
                 return original_get(path, query)
 
             api.get = get
-            ApiConversionWorker(api, FakeConverter(output)).process_one()
+            converter = ConversionService(root / "scratch", (root,), runner=Mock())
+            ApiConversionWorker(api, converter).process_one()
             self.assertEqual(api.patches[-1]["state"], "failed")
-            self.assertIn("Only the msconvert converter", api.patches[-1]["error"])
+            self.assertIn("Unsupported converter 'shell'", api.patches[-1]["error"])
+            converter.runner.run.assert_not_called()
+
+    def test_stops_without_failing_a_job_that_was_cancelled_and_retried(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = root / "source.raw"
+            source.write_bytes(b"raw")
+            api = FakeApi(source)
+            api.current_state = "queued"
+            claimed = api.post("/api/v1/jobs/job-1/claim")
+            api.upload_artifact = Mock()
+            stopped_early = []
+
+            def post(path: str, payload=None):
+                if path.endswith("/heartbeat"):
+                    raise WorkerApiError(409, "Job is not leased to this worker")
+                return claimed
+
+            def update(path: str, payload: dict[str, Any]):
+                if "state" in payload:
+                    raise WorkerApiError(409, "Job is not leased to this worker")
+
+            def convert(conversion_request, cancel_event=None, progress=None):
+                stopped_early.append(cancel_event.wait(10))
+                return Mock(status="cancelled", outputs=[], error="Conversion was cancelled")
+
+            api.post = post
+            api.patch = update
+            self.assertTrue(
+                ApiConversionWorker(api, Mock(convert_with_control=convert), heartbeat_seconds=1).process_one()
+            )
+            self.assertEqual(stopped_early, [True])
+            api.upload_artifact.assert_not_called()
+
+    def test_removes_scratch_when_a_progress_update_finds_the_lease_gone(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = root / "source.raw"
+            source.write_bytes(b"raw")
+            api = FakeApi(source)
+            api.current_state = "queued"
+
+            def update(path: str, payload: dict[str, Any]):
+                if payload != {"progress": 0.1}:
+                    raise WorkerApiError(409, "Job is not leased to this worker")
+
+            def run(source, output_dir, recipe, source_name, cancel_event, progress):
+                (output_dir / "partial.mzML").write_bytes(b"partial")
+                progress("converting", 0.5)
+
+            api.patch = update
+            converter = ConversionService(root / "scratch", (root,), runner=Mock(run=run))
+            self.assertTrue(ApiConversionWorker(api, converter).process_one())
+            self.assertEqual(list((root / "scratch").iterdir()), [])
 
     def test_maps_api_location_to_host_storage_root(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -176,6 +230,32 @@ class WorkerTests(unittest.TestCase):
                 with self.assertRaises(KeyboardInterrupt):
                     worker.run_forever(0.5)
         sleep.assert_called_once_with(1.0)
+
+    def test_requests_and_uploads_wait_out_maintenance(self) -> None:
+        api = HttpWorkerApi("http://spectarr.test")
+        busy = HTTPError("http://spectarr.test", 503, "Maintenance", {}, io.BytesIO(b"busy"))
+        accepted = MagicMock()
+        accepted.__enter__.return_value.read.return_value = b'{"ok": true}'
+        with patch("spectarr_converter.worker.time.sleep") as sleep:
+            with patch("spectarr_converter.worker.request.urlopen", side_effect=[busy, accepted]):
+                self.assertEqual(api.patch("/api/v1/jobs/1", {"progress": 0.5}), {"ok": True})
+            connections = [Mock(), Mock()]
+            for connection, status in zip(connections, (503, 201), strict=True):
+                connection.getresponse.return_value = Mock(status=status, read=Mock(return_value=b'{"id": "a"}'))
+            with tempfile.NamedTemporaryFile() as output:
+                output.write(b"mzml")
+                output.flush()
+                with patch("spectarr_converter.worker.http.client.HTTPConnection", side_effect=connections):
+                    self.assertEqual(api.upload_artifact("/upload", Path(output.name), {}), {"id": "a"})
+        self.assertEqual(sleep.call_count, 2)
+
+    def test_maintenance_wait_is_bounded(self) -> None:
+        api = HttpWorkerApi("http://spectarr.test")
+        busy = HTTPError("http://spectarr.test", 503, "Maintenance", {}, io.BytesIO(b"busy"))
+        with patch("spectarr_converter.worker.MAINTENANCE_WAIT_SECONDS", 0.0):
+            with patch("spectarr_converter.worker.request.urlopen", side_effect=[busy]):
+                with self.assertRaises(WorkerApiError):
+                    api.post("/api/v1/jobs/1/heartbeat")
 
     def test_http_authentication_errors_remain_fatal(self) -> None:
         worker = ApiConversionWorker(Mock(), Mock())

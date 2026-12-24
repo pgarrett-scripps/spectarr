@@ -2,6 +2,19 @@
 
 The September 25, 2026 follow-up is documented in [acceptance and release preparation](acceptance-2026-09-25.md). It validates the current working candidate and replaces the historical Bruker summary interpretation below. Source observations and converted spectrum counts are checked separately.
 
+## 0.5.0 release qualification
+
+The complete vendor matrix passed on December 24, 2026 against the 0.5.0 local image built from `1847a8e`, with rawbridge 0.1.0 as the only converter. See the [summary](release-0.5.0.md) and [machine-readable results](acceptance-0.5.0.json). Thermo conversion passed for all four formats, the large RAW fallback reported 5,445 spectra, and Bruker conversion produced 476,410 spectra. Native Bruker extraction reported 4,698 source records. Two extractions, the large RAW and Bruker ones, warned that isolation window details reached the configured storage limit. Cancellation and retry, authenticated downloads, mzML reimport, reclamation, and regeneration passed.
+
+| Thermo format | Bytes | SHA-256 |
+| --- | ---: | --- |
+| mzML | 227,884 | `cc3e4179c7a0c45ad1b958f43e8c416a37b1c929d020b3448bc64b8ccae97b71` |
+| mzXML | 329,554 | `5b15fbc23dd0d6666771e5a2c4d0dca6883f0f2152edb4b809d36419e25cbfbf` |
+| MGF | 45,103 | `30e2d8cd702892fccc512e6d2c62d894cb9c2da93e1dddb99f05702e136dfef2` |
+| MS2 | 378,243 | `d7f772b144b3afab57ba9019ab9c3ef44f5712eb95adf268b40779d7c12f4798` |
+
+The MS2 checksum changes between conversions of the same file. The other three were identical in repeated runs.
+
 ## 0.4.0 release qualification
 
 The complete vendor matrix passed against the 0.4.0 local image built from `d2f06e1`. See [machine-readable results](acceptance-0.4.0.json) for the immutable image identity, converter version, fixture checksums, output checksums, counts, and parser warnings. Thermo conversion passed for all four formats, the large RAW fallback reported 5,445 spectra, and native Bruker extraction reported 4,698 source records. Cancellation and retry, authenticated downloads, mzML reimport, reclamation, and regeneration passed. This local matrix qualifies vendor handling. Hosted checks separately qualify the final release image.

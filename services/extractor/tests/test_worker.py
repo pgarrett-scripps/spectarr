@@ -1,13 +1,16 @@
 from __future__ import annotations
 
+import io
 import tempfile
 import time
 import unittest
 from pathlib import Path
 from typing import Any
+from unittest.mock import MagicMock, patch
+from urllib.error import HTTPError
 
 from spectarr_extractor.models import ExtractionResult, SpectrumObservation
-from spectarr_extractor.worker import LeaseHeartbeat, MetadataExtractionWorker
+from spectarr_extractor.worker import ApiError, HttpWorkerApi, LeaseHeartbeat, MetadataExtractionWorker
 
 
 class FakeProviders:
@@ -109,6 +112,19 @@ class WorkerTests(unittest.TestCase):
             failed_catalog = next(value for value in api.posts if value[0].endswith("/fail"))
             self.assertEqual(failed_catalog[1]["error"], "Reader could not open this file")
             self.assertEqual(api.patches[-1][1]["state"], "failed")
+
+    def test_requests_wait_out_maintenance(self) -> None:
+        api = HttpWorkerApi("http://spectarr.test", "extractor-1")
+        busy = HTTPError("http://spectarr.test", 503, "Maintenance", {}, io.BytesIO(b"busy"))
+        conflict = HTTPError("http://spectarr.test", 409, "Conflict", {}, io.BytesIO(b"conflict"))
+        accepted = MagicMock()
+        accepted.__enter__.return_value.read.return_value = b'{"ok": true}'
+        with patch("spectarr_extractor.worker.time.sleep") as sleep:
+            with patch("spectarr_extractor.worker.request.urlopen", side_effect=[busy, accepted, conflict]):
+                self.assertEqual(api.post("/api/v1/jobs/1/heartbeat"), {"ok": True})
+                with self.assertRaises(ApiError):
+                    api.post("/api/v1/jobs/1/heartbeat")
+        sleep.assert_called_once_with(1.0)
 
     def test_heartbeat_renews_lease(self) -> None:
         api = FakeApi("unused")

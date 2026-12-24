@@ -2,7 +2,7 @@
 
 Reviewed September 27, 2026. This prepares the repository for a Spectarr community announcement. No release, tag, or social post was published during this pass.
 
-October 11 follow-up: the completed 0.5.0 candidate is recorded in [release-0.5.0.md](release-0.5.0.md). The verification below describes the earlier September review.
+Follow-up: the 0.5.0 acceptance record is in [release-0.5.0.md](release-0.5.0.md). The verification below describes the earlier September review.
 
 ## Prepared
 
@@ -45,10 +45,10 @@ Screenshots use the existing demo library through the current frontend. No acqui
 
 ## Before announcing
 
-1. Review the pre-existing native-conversion work separately. It was preserved. Its optional binary integration tests were not enabled in this pass.
+1. The optional native-conversion work noted in this pass was later replaced. Release 0.5.0 converts with rawbridge only.
 2. Choose the next release version and finalize the prepared `release/next-notes.md` as `release/notes.md`. The latter still describes the already published 0.4.0 release.
 3. Run the existing hosted release gates against the final source revision, including Windows packaging and the clean-image rehearsal. This pass did not repeat the full vendor matrix, backup restoration, or image vulnerability scan.
 4. Publish the tested image and updated standalone Compose asset together. The existing 0.4.0 release asset does not yet contain these new Compose settings, and its dashboard still uses the previous display name.
 5. Verify the README's latest-release download from a fresh directory, then use the announcement draft. Check the destination community's current rules before posting.
 
-The vendor-image security limitations recorded in the existing release notes remain relevant. This pass does not claim to resolve or rescan them. Docker socket access remains a privileged capability and is disclosed in the installation guide and announcement draft.
+The vendor-image security limitations recorded in the existing release notes remain relevant. This pass does not claim to resolve or rescan them. Release 0.5.0 later removed ProteoWizard and the Docker socket mount.

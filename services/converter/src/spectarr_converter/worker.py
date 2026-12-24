@@ -14,19 +14,39 @@ import sys
 import threading
 import time
 import uuid
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Protocol
 from urllib import error, parse, request
 
 from . import __version__
 from .models import ConversionRequest, ConversionResult
-from .service import ConversionService, PINNED_DEFAULT_IMAGE
+from .service import ConversionService
+
+MAINTENANCE_WAIT_SECONDS = 600.0
 
 
 class WorkerApiError(RuntimeError):
     def __init__(self, status: int, message: str) -> None:
         self.status = status
         super().__init__(message)
+
+
+def _wait_out_maintenance(send: Callable[[], Any]) -> Any:
+    """Repeat a request the API refused because a storage cleanup or backup holds the lock.
+
+    The API sends these 503 responses before it changes anything, so repeating is safe.
+    """
+    deadline = time.monotonic() + MAINTENANCE_WAIT_SECONDS
+    delay = 1.0
+    while True:
+        try:
+            return send()
+        except WorkerApiError as api_error:
+            if api_error.status != 503 or time.monotonic() + delay > deadline:
+                raise
+        time.sleep(delay)
+        delay = min(delay * 2, 10.0)
 
 
 class WorkerApi(Protocol):
@@ -79,6 +99,9 @@ class HttpWorkerApi:
         if self.worker_id:
             headers["X-Spectarr-Worker-Id"] = self.worker_id
         api_request = request.Request(url, data=body, headers=headers, method=method)
+        return _wait_out_maintenance(lambda: self._send(api_request))
+
+    def _send(self, api_request: request.Request) -> Any:
         try:
             with request.urlopen(api_request, timeout=self.timeout_seconds) as response:
                 content = response.read()
@@ -90,6 +113,9 @@ class HttpWorkerApi:
         return json.loads(content) if content else None
 
     def upload_artifact(self, path: str, file_path: Path, fields: dict[str, str]) -> Any:
+        return _wait_out_maintenance(lambda: self._upload(path, file_path, fields))
+
+    def _upload(self, path: str, file_path: Path, fields: dict[str, str]) -> Any:
         boundary = f"spectarr-{uuid.uuid4().hex}"
         parameter_separator = chr(59)
         field_parts = [
@@ -139,7 +165,10 @@ class HttpWorkerApi:
             response = connection.getresponse()
             content = response.read()
             if response.status >= 400:
-                raise RuntimeError(f"Artifact upload returned {response.status}: {content.decode(errors='replace')}")
+                raise WorkerApiError(
+                    response.status,
+                    f"Artifact upload returned {response.status}: {content.decode(errors='replace')}",
+                )
             return json.loads(content) if content else None
         finally:
             connection.close()
@@ -154,7 +183,7 @@ class ApiConversionWorker:
         converter: ConversionService,
         worker_id: str | None = None,
         local_storage_root: Path | None = None,
-        heartbeat_seconds: float = 60.0,
+        heartbeat_seconds: float = 10.0,
         shutdown_event: threading.Event | None = None,
     ) -> None:
         self.api = api
@@ -180,7 +209,11 @@ class ApiConversionWorker:
                         return
                     self.api.post(f"/api/v1/jobs/{job_id}/heartbeat")
                 except Exception as error:
-                    heartbeat_errors.append(error)
+                    if isinstance(error, WorkerApiError) and error.status == 409:
+                        # The job was cancelled and retried, or another worker claimed it.
+                        cancelled.set()
+                    else:
+                        heartbeat_errors.append(error)
                     stopped.set()
 
         def report_progress(_phase: str, converter_progress: float) -> None:
@@ -188,7 +221,12 @@ class ApiConversionWorker:
             mapped = min(0.85, 0.1 + max(0.0, min(converter_progress, 1.0)) * 0.75)
             if mapped < last_progress + 0.02 and mapped < 0.85:
                 return
-            self.api.patch(f"/api/v1/jobs/{job_id}", {"progress": mapped})
+            try:
+                self.api.patch(f"/api/v1/jobs/{job_id}", {"progress": mapped})
+            except WorkerApiError as update_error:
+                if update_error.status == 409:
+                    cancelled.set()
+                raise
             last_progress = mapped
 
         heartbeat_thread = threading.Thread(target=heartbeat, daemon=True)
@@ -246,12 +284,6 @@ class ApiConversionWorker:
             recipe_revision = overrides.pop("recipe_revision", recipe_definition.get("revision", 1))
             overrides.pop("force_nonce", None)
             overrides.pop("recipe_fingerprint", None)
-            if recipe_definition.get("converter") not in {"msconvert", "msconvert-rs"}:
-                raise ValueError("Only the msconvert converter and explicit msconvert-rs backend are supported")
-            if recipe_definition.get("converter") == "msconvert" and recipe_definition.get("converter_version") and not self.converter.image.endswith(
-                f":{recipe_definition['converter_version']}"
-            ):
-                raise ValueError("Recipe converter version does not match the pinned worker image")
             request_value = ConversionRequest(
                 job_id=f"{job_id}.attempt-{attempts}",
                 source_path=self._resolve_worker_source(location),
@@ -313,10 +345,15 @@ class ApiConversionWorker:
                 return True
             current = self.api.get(f"/api/v1/jobs/{job_id}")
             if current.get("state") != "cancelled":
-                self.api.patch(
-                    f"/api/v1/jobs/{job_id}",
-                    {"state": "failed", "error": str(conversion_error)[:10000]},
-                )
+                try:
+                    self.api.patch(
+                        f"/api/v1/jobs/{job_id}",
+                        {"state": "failed", "error": str(conversion_error)[:10000]},
+                    )
+                except WorkerApiError as update_error:
+                    # The job now belongs to its next attempt.
+                    if update_error.status != 409:
+                        raise
         return True
 
     def run_forever(self, poll_seconds: float = 3.0) -> None:
@@ -371,7 +408,6 @@ def main() -> int:
     converter = ConversionService(
         Path(os.getenv("SPECTARR_SCRATCH_ROOT", "/var/lib/spectarr/scratch")),
         roots,
-        os.getenv("SPECTARR_MSCONVERT_IMAGE", PINNED_DEFAULT_IMAGE),
     )
     local_storage_value = os.getenv("SPECTARR_LOCAL_STORAGE_ROOT")
     worker = ApiConversionWorker(
@@ -379,7 +415,7 @@ def main() -> int:
         converter,
         worker_id,
         Path(local_storage_value) if local_storage_value else None,
-        float(os.getenv("SPECTARR_HEARTBEAT_SECONDS", "60")),
+        float(os.getenv("SPECTARR_HEARTBEAT_SECONDS", "10")),
         shutdown_event,
     )
     if args.once:

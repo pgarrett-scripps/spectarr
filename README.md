@@ -33,7 +33,7 @@ Spectarr brings instrument files, projects, samples, and processing history into
 
 ## Get started
 
-You need a **Linux x86-64 server with Docker Engine and Docker Compose v2**. The app runs in one container with SQLite. Vendor conversion launches separate ProteoWizard containers through the Docker socket.
+You need a **Linux x86-64 server with Docker Engine and Docker Compose v2**. The app runs in one container with SQLite. Vendor files are converted inside that container by the open-source [rawbridge](https://github.com/pgarrett-scripps/rawbridge) converter, so there is no vendor software to install and no Docker socket to share.
 
 In a new directory on your server:
 
@@ -45,11 +45,11 @@ docker compose up -d --wait
 
 Open **[http://localhost:3280](http://localhost:3280)** and create your administrator account. No database setup or `.env` file is required. Secrets are generated automatically, and your library persists in `./data`.
 
-**Installing on another machine?** Run `ssh -N -L 3280:127.0.0.1:3280 user@your-server` on your computer, then open the same address. The [installation guide](release/README.md) covers HTTPS access for your team, storage paths, rootless Docker, updates, and backups.
+**Installing on another machine?** Run `ssh -N -L 3280:127.0.0.1:3280 user@your-server` on your computer, then open the same address. The [installation guide](release/README.md) covers HTTPS access for your team, storage paths, updates, and backups.
 
 To explore without instrument data, download [the small demo MGF](https://raw.githubusercontent.com/pgarrett-scripps/spectarr/main/examples/demo.mgf), choose **Import data**, and open the imported run's **Spectra** tab. [First-run walkthrough →](docs/getting-started.md)
 
-Docker socket access gives the converter control of its Docker daemon. Use a trusted host, and see the [deployment notes](release/README.md#docker-and-vendor-conversion) before opening access to others.
+Check a few representative files from your own instruments first. [Vendor conversion](release/README.md#vendor-conversion) lists what rawbridge reads.
 
 ## Your data, on your storage
 

@@ -1,25 +1,29 @@
 {
-  "date": "2026-10-11",
+  "date": "2026-12-24",
   "version": "0.5.0",
-  "status": "local candidate, unpublished",
-  "image": "sha256:026d4689a3837d418cee4e48256eadac36bd0a64a5ba8a4e1300ce8e951e3cee",
-  "local_image_tag": "spectarr:0.5.0-candidate",
+  "status": "qualified for release",
+  "application_commit": "1847a8e54c0c11c279f1c0d35cbe07c3accdcc3f",
+  "image": "sha256:9fee8829b6bace6341002292dc4c0f7d9cb223f7bc3dd946e04be649f28864ae",
+  "local_image_tag": "spectarr:0.5.0-rb-local",
   "dependency_sources": {
-    "MSCONVERT_CLI_REPOSITORY": "pgarrett-scripps/msconvert-cli",
-    "MSCONVERT_CLI_REF": "3fed45ea625a36b1acd9204ab8963d1b8eb58d8a",
+    "RAWBRIDGE_REPOSITORY": "pgarrett-scripps/rawbridge",
+    "RAWBRIDGE_REF": "df912f83c97a2ab3214733f850f6b5398a1373e4",
     "MZMLPY_REPOSITORY": "tacular-omics/mzmlpy",
     "MZMLPY_REF": "cbc1b3d1a5998f25ab16801aa051cf54c2dd0ac0",
     "SPXTACULAR_REPOSITORY": "tacular-omics/spxtacular",
     "SPXTACULAR_REF": "bbbd7fca6c7b5c770c5d50a006399315df70cff2"
   },
-  "native_binary_sha256": "2d3143ce5818f0797172a8483b051d13da08e8be0700be090ba55ddb7bc63bf0",
+  "converter": {
+    "name": "rawbridge",
+    "version": "0.1.0",
+    "binary_sha256": "3a84960aef4e988503a270a9f65b6e2ed75fa0113f32ab3cdf0bae0133a4fab5"
+  },
   "backend": {
-    "passed": 249,
-    "coverage_percent": 89.08
+    "passed": 233,
+    "coverage_percent": 89.17
   },
   "dashboard": {
-    "full_suite_passed": 132,
-    "subsequent_focused_passed": 25,
+    "passed": 131,
     "typecheck": "passed",
     "lint": "passed",
     "build": "passed"
@@ -30,44 +34,184 @@
       "skipped": 1
     },
     "converter": {
-      "passed": 46,
-      "real_native_checks": 5
+      "passed": 45,
+      "note": "Run with the real rawbridge executable. Hosted CI skips the 3 checks that need it."
     },
-    "extractor": 35,
+    "extractor": 36,
     "mcp": 32,
     "webhooks": 20
   },
-  "initial_integration": {
-    "status": "passed",
-    "image": "sha256:fd904761c1ca5a29c3db0fbedf46ff187ddd08e131e7203ea291cdc7dc627d6e",
-    "browser_passed": 11,
-    "browser_skipped": 15
+  "vendor": {
+    "status": "ok",
+    "fixtures": {
+      "bruker": {
+        "extraction": {
+          "provider": "openmassspec",
+          "spectra_count": 4698,
+          "warnings": [
+            "Isolation window details reached the configured storage limit"
+          ]
+        },
+        "source_bytes": 62132225,
+        "source_sha256": "408ac611713b18688e790e46266956d68aa1872f621a1d56fce9bdff48baf9fd"
+      },
+      "large_raw": {
+        "extraction": {
+          "provider": "spectarr-mzml",
+          "spectra_count": 5445,
+          "warnings": [
+            "Isolation window details reached the configured storage limit"
+          ]
+        },
+        "source_bytes": 35488261,
+        "source_sha256": "b8f8fe0986a03388ac582bd8a49812a8ad8d78d3cec70bce01c345774a13e3b0"
+      },
+      "thermo": {
+        "extraction": {
+          "provider": "openmassspec",
+          "spectra_count": 10,
+          "warnings": []
+        },
+        "source_bytes": 419028,
+        "source_sha256": "1d953ea6e7d5134cfdfb70c4662e2e4fafe32b50830e3d7dbe4b3809231e0c2b"
+      }
+    },
+    "conversions": {
+      "bruker": {
+        "converter_image": "rawbridge@sha256:3a84960aef4e988503a270a9f65b6e2ed75fa0113f32ab3cdf0bae0133a4fab5",
+        "converter_version": "0.1.0",
+        "spectra_count": 476410,
+        "wall_time_s": 15.380257261,
+        "warnings": []
+      },
+      "large_raw": {
+        "converter_image": "rawbridge@sha256:3a84960aef4e988503a270a9f65b6e2ed75fa0113f32ab3cdf0bae0133a4fab5",
+        "converter_version": "0.1.0",
+        "spectra_count": 5445,
+        "wall_time_s": 0.685388635,
+        "warnings": []
+      },
+      "thermo": {
+        "converter_image": "rawbridge@sha256:3a84960aef4e988503a270a9f65b6e2ed75fa0113f32ab3cdf0bae0133a4fab5",
+        "converter_version": "0.1.0",
+        "spectra_count": 10,
+        "wall_time_s": 0.009643365,
+        "warnings": []
+      }
+    },
+    "thermo_outputs": {
+      "MGF": {
+        "byte_size": 45103,
+        "sha256": "30e2d8cd702892fccc512e6d2c62d894cb9c2da93e1dddb99f05702e136dfef2"
+      },
+      "MS2": {
+        "byte_size": 378243,
+        "sha256": "d7f772b144b3afab57ba9019ab9c3ef44f5712eb95adf268b40779d7c12f4798"
+      },
+      "mzML": {
+        "byte_size": 227884,
+        "sha256": "cc3e4179c7a0c45ad1b958f43e8c416a37b1c929d020b3448bc64b8ccae97b71"
+      },
+      "mzXML": {
+        "byte_size": 329554,
+        "sha256": "5b15fbc23dd0d6666771e5a2c4d0dca6883f0f2152edb4b809d36419e25cbfbf"
+      }
+    },
+    "large_output": {
+      "byte_size": 56955851,
+      "sha256": "9414a6aed000619445a011e496f848f1c96979973c689f43876e52065613340d"
+    },
+    "cancellation_and_retry": "passed",
+    "reclamation_and_regeneration": {
+      "byte_size": 45103,
+      "sha256": "30e2d8cd702892fccc512e6d2c62d894cb9c2da93e1dddb99f05702e136dfef2"
+    },
+    "independent_counts": {
+      "bruker": {
+        "vendor_frames": 710,
+        "source_ms1_frames": 65,
+        "source_pasef_entries": 4633,
+        "source_records": 4698,
+        "converted_spectra": 476410,
+        "note": "Source records match MS1 frames plus PASEF entries. Converted spectra are separate observations.",
+        "xml_ms_levels": {
+          "1": 43615,
+          "2": 432795
+        },
+        "summary_basis": {
+          "policy": "source_then_linked_open_format/v1",
+          "reason": "source",
+          "artifact_id": "b92c1011-0cac-453a-b222-4944e58aedb8",
+          "filename": "example-dda.d",
+          "format": "vendor_directory",
+          "role": "source"
+        }
+      },
+      "large_raw": {
+        "run_spectra": 5445,
+        "xml_spectra": 5445,
+        "xml_ms_levels": {
+          "1": 3445,
+          "2": 2000
+        },
+        "summary_basis": {
+          "policy": "source_then_linked_open_format/v1",
+          "reason": "linked_open_format_fallback",
+          "artifact_id": "fd91ee4e-b4c2-4b20-a378-aef28c21acad",
+          "filename": "large-vendor.mzML.gz",
+          "format": "mzML",
+          "role": "derived"
+        }
+      },
+      "thermo": {
+        "run_spectra": 10,
+        "xml_spectra": 10,
+        "xml_ms_levels": {
+          "2": 10
+        },
+        "summary_basis": {
+          "policy": "source_then_linked_open_format/v1",
+          "reason": "source",
+          "artifact_id": "02c54293-b251-4967-bc73-09dd704c54f4",
+          "filename": "angiotensin.raw",
+          "format": "RAW",
+          "role": "source"
+        }
+      }
+    }
   },
-  "final_release_rehearsal": {
+  "proteowizard_comparison": {
+    "fixture": "thermo",
+    "spectra_compared": 10,
+    "peaks_compared": 26390,
+    "mz_differences": 0,
+    "intensity_differences": 0,
+    "note": "Only the small Thermo file had a ProteoWizard reference made from the same source. The other fixtures match earlier acceptance runs by spectrum count."
+  },
+  "release_rehearsal": {
     "status": "passed",
-    "native_conversion": "passed",
-    "maintenance": "passed",
-    "restart": "passed",
-    "backup_and_independent_restore": "passed",
+    "vendor_run": "Passed every stage before the browser checks, which could not start because the matching Playwright browser was not installed.",
+    "repeat_run": "Passed in full on the same image without vendor files, using the Playwright 1248 headless browser.",
     "browser_passed": 10,
     "browser_skipped": 16
   },
-  "npm_audit_vulnerabilities": 0,
+  "hosted_ci": {
+    "status": "passed",
+    "run": "https://github.com/pgarrett-scripps/spectarr/actions/runs/51680251068",
+    "browser_passed": 11,
+    "browser_skipped": 15
+  },
   "image_security": {
-    "image": "sha256:026d4689a3837d418cee4e48256eadac36bd0a64a5ba8a4e1300ce8e951e3cee",
+    "image": "sha256:9fee8829b6bace6341002292dc4c0f7d9cb223f7bc3dd946e04be649f28864ae",
     "findings_by_severity": {
-      "LOW": 61,
-      "HIGH": 44,
-      "MEDIUM": 58,
-      "UNKNOWN": 1
+      "LOW": 68,
+      "HIGH": 53,
+      "MEDIUM": 74,
+      "UNKNOWN": 19
     },
     "fixable_by_severity": {},
     "python_audit_exit_code": 0,
     "local_source_packages_excluded_from_pypi_audit": [
-      {
-        "name": "msconvert-cli",
-        "version": "1.2.0"
-      },
       {
         "name": "spectarr",
         "version": "0.5.0"
@@ -90,10 +234,5 @@
       }
     ],
     "note": "An empty fixable count does not mean the image has no vulnerabilities. Review the complete report."
-  },
-  "remaining_gates": [
-    "hosted CI and Windows installer qualification",
-    "full real-vendor qualification",
-    "public image and release promotion"
-  ]
+  }
 }

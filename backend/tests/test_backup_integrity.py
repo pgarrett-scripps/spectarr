@@ -122,7 +122,7 @@ def test_backup_rejects_unsafe_member_names(name):
 
 def test_restore_mode_starts_no_processing_or_outbound_workers(monkeypatch):
     monkeypatch.setenv('SPECTARR_RESTORE_MODE', 'true')
-    assert [name for name, _, _ in process_commands()] == ['spectrum reader', 'API']
+    assert [name for name, _ in process_commands()] == ['spectrum reader', 'API']
 
 
 def test_backup_lock_is_exclusive_across_descriptors(tmp_path):

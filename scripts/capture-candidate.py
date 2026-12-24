@@ -57,7 +57,7 @@ def main() -> None:
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=False)
     root = Path(__file__).resolve().parents[1]
-    repositories = [root, root.parent / "msconvert-cli", root.parent / "mzmlpy", root.parent / "spxtacular"]
+    repositories = [root, root.parent / "rawbridge", root.parent / "mzmlpy", root.parent / "spxtacular"]
     manifest = {"image": args.image, "repositories": [capture(path, args.output) for path in repositories]}
     args.output.joinpath("sources.json").write_text(json.dumps(manifest, indent=2) + "\n")
     args.output.joinpath("IMAGE").write_text(args.image + "\n")
