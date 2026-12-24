@@ -6,19 +6,14 @@ import os
 import sqlite3
 from contextlib import closing
 import stat
-import subprocess
 from pathlib import Path
-from unittest.mock import patch
 
 import pytest
 
 from spectarr.backup import create_backup, verify_stream
 from spectarr.database import make_engine
 from spectarr.runtime import (
-    _container_mount_map,
     _filesystem_type_for,
-    prepare_docker_data_root,
-    prepare_docker_mount_map,
     prepare_runtime_secrets,
     process_commands,
     verify_storage_identity,
@@ -57,7 +52,7 @@ def test_online_backup_round_trip(tmp_path) -> None:
 
 def test_supervisor_runs_every_component_in_one_container() -> None:
     commands = process_commands()
-    assert [name for name, _command, _root in commands] == [
+    assert [name for name, _command in commands] == [
         "spectrum reader",
         "API",
         "converter",
@@ -65,7 +60,6 @@ def test_supervisor_runs_every_component_in_one_container() -> None:
         "webhooks",
         "MCP",
     ]
-    assert [name for name, _command, run_as_root in commands if run_as_root] == ["converter"]
 
 
 def test_runtime_secrets_are_generated_and_reused(tmp_path, monkeypatch) -> None:
@@ -97,88 +91,6 @@ def test_runtime_secret_overrides_are_persisted(tmp_path, monkeypatch) -> None:
         "SPECTARR_SECRET_KEY": "s" * 64,
         "SPECTARR_WORKER_TOKEN": "w" * 64,
     }
-
-
-def test_container_mount_map_accepts_bind_mounts_and_named_volumes() -> None:
-    assert _container_mount_map(
-        [{"Type": "bind", "Source": "/srv/spectarr", "Destination": "/data"}]
-    ) == {"/data": "/srv/spectarr"}
-    assert _container_mount_map(
-        [
-            {
-                "Type": "volume",
-                "Source": "/var/lib/docker/volumes/spectarr-data/_data",
-                "Destination": "/data",
-            }
-        ]
-    ) == {"/data": "/var/lib/docker/volumes/spectarr-data/_data"}
-
-
-def test_container_mount_map_keeps_every_mount() -> None:
-    assert _container_mount_map(
-        [
-            {"Type": "bind", "Source": "/srv/spectarr", "Destination": "/data"},
-            {"Type": "bind", "Source": "/tank/spectarr", "Destination": "/data/storage"},
-            {"Type": "bind", "Source": "/run/docker.sock", "Destination": "/var/run/docker.sock"},
-        ]
-    ) == {
-        "/data": "/srv/spectarr",
-        "/data/storage": "/tank/spectarr",
-        "/var/run/docker.sock": "/run/docker.sock",
-    }
-
-
-def test_docker_mount_map_is_discovered_from_the_running_container(monkeypatch) -> None:
-    monkeypatch.delenv("SPECTARR_DOCKER_DATA_ROOT", raising=False)
-    monkeypatch.delenv("SPECTARR_DOCKER_MOUNT_MAP", raising=False)
-    monkeypatch.setenv("SPECTARR_CONTAINER_ID", "container-id")
-    completed = subprocess.CompletedProcess(
-        args=[],
-        returncode=0,
-        stdout='[{"Source":"/srv/spectarr","Destination":"/data"},'
-        '{"Source":"/tank/spectarr","Destination":"/data/storage"}]',
-        stderr="",
-    )
-    with patch("spectarr.runtime.subprocess.run", return_value=completed) as inspect:
-        assert prepare_docker_mount_map() == {
-            "/data": "/srv/spectarr",
-            "/data/storage": "/tank/spectarr",
-        }
-    inspect.assert_called_once_with(
-        ["docker", "inspect", "container-id", "--format", "{{json .Mounts}}"],
-        check=True,
-        capture_output=True,
-        text=True,
-        timeout=10,
-    )
-    assert os.environ["SPECTARR_DOCKER_DATA_ROOT"] == "/srv/spectarr"
-    assert json.loads(os.environ["SPECTARR_DOCKER_MOUNT_MAP"]) == {
-        "/data": "/srv/spectarr",
-        "/data/storage": "/tank/spectarr",
-    }
-
-
-def test_docker_data_root_is_discovered_from_the_running_container(monkeypatch) -> None:
-    monkeypatch.delenv("SPECTARR_DOCKER_DATA_ROOT", raising=False)
-    monkeypatch.delenv("SPECTARR_DOCKER_MOUNT_MAP", raising=False)
-    monkeypatch.setenv("SPECTARR_CONTAINER_ID", "container-id")
-    completed = subprocess.CompletedProcess(
-        args=[],
-        returncode=0,
-        stdout='[{"Source":"/srv/spectarr","Destination":"/data"}]',
-        stderr="",
-    )
-    with patch("spectarr.runtime.subprocess.run", return_value=completed):
-        assert prepare_docker_data_root() == Path("/srv/spectarr")
-    assert os.environ["SPECTARR_DOCKER_DATA_ROOT"] == "/srv/spectarr"
-
-
-def test_explicit_docker_data_root_skips_discovery(monkeypatch) -> None:
-    monkeypatch.delenv("SPECTARR_DOCKER_MOUNT_MAP", raising=False)
-    monkeypatch.setenv("SPECTARR_DOCKER_DATA_ROOT", "/configured/data")
-    with patch("spectarr.runtime.subprocess.run") as inspect:
-        assert prepare_docker_data_root() == Path("/configured/data")
-    inspect.assert_not_called()
 
 
 def test_storage_identity_is_created_and_verified(tmp_path) -> None:

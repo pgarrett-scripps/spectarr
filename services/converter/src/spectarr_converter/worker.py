@@ -20,7 +20,7 @@ from urllib import error, parse, request
 
 from . import __version__
 from .models import ConversionRequest, ConversionResult
-from .service import ConversionService, PINNED_DEFAULT_IMAGE
+from .service import ConversionService
 
 
 class WorkerApiError(RuntimeError):
@@ -246,12 +246,6 @@ class ApiConversionWorker:
             recipe_revision = overrides.pop("recipe_revision", recipe_definition.get("revision", 1))
             overrides.pop("force_nonce", None)
             overrides.pop("recipe_fingerprint", None)
-            if recipe_definition.get("converter") not in {"msconvert", "msconvert-rs"}:
-                raise ValueError("Only the msconvert converter and explicit msconvert-rs backend are supported")
-            if recipe_definition.get("converter") == "msconvert" and recipe_definition.get("converter_version") and not self.converter.image.endswith(
-                f":{recipe_definition['converter_version']}"
-            ):
-                raise ValueError("Recipe converter version does not match the pinned worker image")
             request_value = ConversionRequest(
                 job_id=f"{job_id}.attempt-{attempts}",
                 source_path=self._resolve_worker_source(location),
@@ -371,7 +365,6 @@ def main() -> int:
     converter = ConversionService(
         Path(os.getenv("SPECTARR_SCRATCH_ROOT", "/var/lib/spectarr/scratch")),
         roots,
-        os.getenv("SPECTARR_MSCONVERT_IMAGE", PINNED_DEFAULT_IMAGE),
     )
     local_storage_value = os.getenv("SPECTARR_LOCAL_STORAGE_ROOT")
     worker = ApiConversionWorker(

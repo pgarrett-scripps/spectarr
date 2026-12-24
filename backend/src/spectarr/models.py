@@ -264,7 +264,7 @@ class ConversionRecipe(TimestampMixin, Base):
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
     name: Mapped[str] = mapped_column(String(255), unique=True, nullable=False)
-    converter: Mapped[str] = mapped_column(String(255), default="msconvert", nullable=False)
+    converter: Mapped[str] = mapped_column(String(255), default="rawbridge", nullable=False)
     converter_version: Mapped[str | None] = mapped_column(String(100))
     output_format: Mapped[str] = mapped_column(String(32), nullable=False)
     parameters: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)

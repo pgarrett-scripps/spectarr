@@ -4,7 +4,7 @@ RESOURCES = [
     {
         "uri": "spectarr://processing/profiles",
         "name": "MassSpec processing profiles",
-        "description": "Named and revisioned MSConvert processing profiles",
+        "description": "Named and revisioned conversion processing profiles",
         "mimeType": "application/json",
     },
     {
@@ -216,7 +216,7 @@ TOOLS = [
     },
     {
         "name": "list_processing_profiles",
-        "description": "List named MSConvert profiles and their current revisions.",
+        "description": "List named conversion profiles and their current revisions.",
         "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
         "annotations": {"readOnlyHint": True, "openWorldHint": False},
     },

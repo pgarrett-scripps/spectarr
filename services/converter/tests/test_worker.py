@@ -10,6 +10,7 @@ from typing import Any
 from unittest.mock import Mock, patch
 
 from spectarr_converter.models import ConversionResult, OutputArtifact
+from spectarr_converter.service import ConversionService
 from spectarr_converter.worker import ApiConversionWorker, HttpWorkerApi, WorkerApiError
 
 
@@ -24,12 +25,12 @@ class FakeConverter:
             job_id=conversion_request.job_id,
             status="succeeded",
             recipe=conversion_request.recipe,
-            image="pwiz:1",
+            image="rawbridge@sha256:1",
             started_at="start",
             finished_at="finish",
             duration_seconds=1.0,
             converter_version="1.2.0",
-            command=["docker", "run", "pwiz:1"],
+            command=["rawbridge", "convert"],
             outputs=[OutputArtifact(str(self.output), "mzML", self.output.stat().st_size, "a" * 64)],
             scratch_path=str(self.output.parent),
         )
@@ -60,7 +61,7 @@ class FakeApi:
             return {
                 "id": "recipe-1",
                 "name": "archival-mzml-v1",
-                "converter": "msconvert",
+                "converter": "rawbridge",
                 "converter_version": None,
                 "output_format": "mzML",
                 "parameters": {},
@@ -108,28 +109,28 @@ class WorkerTests(unittest.TestCase):
             self.assertEqual(api.patches[-1]["output_artifact_id"], "output-1")
             metadata = __import__("json").loads(api.upload[2]["metadata_json"])
             self.assertEqual(metadata["converter_library_version"], "1.2.0")
-            self.assertEqual(metadata["converter_command"], ["docker", "run", "pwiz:1"])
+            self.assertEqual(metadata["converter_command"], ["rawbridge", "convert"])
             self.assertEqual(metadata["container_format"], "plain")
 
-    def test_unknown_recipe_marks_job_failed(self) -> None:
+    def test_failed_conversion_marks_job_failed(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             source = root / "source.raw"
             source.write_bytes(b"raw")
-            output = root / "source.mzML"
-            output.write_text("<mzML></mzML>")
             api = FakeApi(source)
             original_get = api.get
 
             def get(path: str, query=None):
                 if path.startswith("/api/v1/recipes/"):
-                    return {"id": "recipe-1", "name": "custom-shell-args", "converter": "shell"}
+                    return {"id": "recipe-1", "name": "custom", "converter": "shell", "output_format": "mzML"}
                 return original_get(path, query)
 
             api.get = get
-            ApiConversionWorker(api, FakeConverter(output)).process_one()
+            converter = ConversionService(root / "scratch", (root,), runner=Mock())
+            ApiConversionWorker(api, converter).process_one()
             self.assertEqual(api.patches[-1]["state"], "failed")
-            self.assertIn("Only the msconvert converter", api.patches[-1]["error"])
+            self.assertIn("Unsupported converter 'shell'", api.patches[-1]["error"])
+            converter.runner.run.assert_not_called()
 
     def test_maps_api_location_to_host_storage_root(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:

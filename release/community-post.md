@@ -20,7 +20,7 @@ Spectarr gives you:
 - Browser uploads, public PRIDE dataset downloads, and a Windows or Linux acquisition agent
 - A readable file library, REST API, and read-only MCP tools
 
-The app uses Docker Compose, SQLite, and filesystem storage. There is no separate database server to configure. It targets Linux x86-64. Vendor conversion starts separate ProteoWizard containers and needs access to the Docker socket, which gives it control of that daemon. The README links to deployment and backup details.
+The app uses Docker Compose, SQLite, and filesystem storage. There is no separate database server to configure. It targets Linux x86-64. Vendor files are converted inside the same container by rawbridge, an open-source converter. The README links to deployment and backup details.
 
 It's early-stage, and support varies by vendor and acquisition mode. I'm especially interested in feedback on installation, everyday organization, and what researchers or core facilities would need before trying it with their own instruments.
 

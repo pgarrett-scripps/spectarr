@@ -4,14 +4,16 @@ All notable changes to Spectarr will be documented in this file. Releases follow
 
 ## 0.5.0 - Unreleased
 
-- Add an explicit native conversion backend with capability checks, immutable recipe provenance, cancellation, output verification, and a read-only Docker executable mount.
-- Reject unsupported native settings before jobs are queued, and preserve 64-bit native intensity defaults through recipe creation and updates.
-- Keep native profiles out of the ProteoWizard settings editor so their preservation policies cannot be discarded.
+- Convert every format with [rawbridge](https://github.com/pgarrett-scripps/rawbridge), an open-source converter built into the image. ProteoWizard, the separate converter containers, and the Docker socket mount are gone.
+- Breaking for API clients: `rawbridge` is the only accepted recipe converter. Omit `converter`, or send `rawbridge` instead of `msconvert`. Stored recipes are migrated automatically and get a new revision.
+- Remove the unreleased `msconvert-rs` recipe settings and the optional native Compose file.
+- Record the rawbridge version, executable checksum, and full conversion report with every derivative.
+- Compile relative intensity thresholds as a fraction of the base peak.
+- Run conversions as the unprivileged application user, without Spectarr's secrets in the converter environment.
 - Upgrade mzMLPy to 0.10.1 and Spxtacular to 0.9.2 for metadata, MS2 output, and annotation corrections.
 - Refresh compatible Python and dashboard dependencies, fix the source-map-js audit finding, and update immutable runtime image digests.
 - Update dashboard dependencies to clear the December 2026 npm audit advisories.
 - Update the backend to FastAPI 0.165.0, HTTPX 0.29.0, SQLAlchemy 2.1.9, and Starlette 1.10.0, and refresh pinned CI actions.
-- Document that Docker Engine 29.4.2 breaks ProteoWizard conversion, and run conversion checks on a compatible runner.
 - Refresh runtime base images, certifi, and opentelemetry-api to clear fixable image vulnerabilities.
 - Use uv-aware dependency updates for the backend lock and update the pinned setup-uv action.
 
@@ -21,7 +23,6 @@ All notable changes to Spectarr will be documented in this file. Releases follow
 - Document the first import, remote server access, HTTPS proxy configuration, storage, updates, and troubleshooting.
 - Keep MCP on loopback independently of the dashboard's network bind address.
 - Allow exact HTTPS origins through Compose configuration for reverse proxies.
-- Fail early when the configured Docker socket does not exist.
 - Keep automatic secret generation when copying either environment example, and validate release Compose without requiring an environment file.
 
 ## 0.4.0 - 2026-09-25

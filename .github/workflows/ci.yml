@@ -20,17 +20,10 @@ jobs:
         shell: bash
         run: |
           source DEPENDENCIES.env
-          echo "msconvert_repository=$MSCONVERT_CLI_REPOSITORY" >> "$GITHUB_OUTPUT"
-          echo "msconvert_ref=$MSCONVERT_CLI_REF" >> "$GITHUB_OUTPUT"
           echo "mzmlpy_repository=$MZMLPY_REPOSITORY" >> "$GITHUB_OUTPUT"
           echo "mzmlpy_ref=$MZMLPY_REF" >> "$GITHUB_OUTPUT"
           echo "spxtacular_repository=$SPXTACULAR_REPOSITORY" >> "$GITHUB_OUTPUT"
           echo "spxtacular_ref=$SPXTACULAR_REF" >> "$GITHUB_OUTPUT"
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          repository: ${{ steps.dependencies.outputs.msconvert_repository }}
-          ref: ${{ steps.dependencies.outputs.msconvert_ref }}
-          path: dependencies/msconvert-cli
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: ${{ steps.dependencies.outputs.mzmlpy_repository }}
@@ -41,8 +34,6 @@ jobs:
           repository: ${{ steps.dependencies.outputs.spxtacular_repository }}
           ref: ${{ steps.dependencies.outputs.spxtacular_ref }}
           path: dependencies/spxtacular
-      - name: Apply pinned converter correction
-        run: git -C dependencies/msconvert-cli apply "$GITHUB_WORKSPACE/release/dependency-patches/msconvert-cli-sage.patch"
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7
         with:
           python-version: "3.14"
@@ -59,12 +50,11 @@ jobs:
       - name: Audit dashboard dependencies
         run: npm audit --prefix frontend --audit-level=low
       - name: Test
-        run: make test MSCONVERT_CLI_SOURCE=dependencies/msconvert-cli MZMLPY_SOURCE=dependencies/mzmlpy SPXTACULAR_SOURCE=dependencies/spxtacular
+        run: make test MZMLPY_SOURCE=dependencies/mzmlpy SPXTACULAR_SOURCE=dependencies/spxtacular
 
   integration:
     needs: test
-    # Docker 29.4.2 on ubuntu-26.04 blocks the 32-bit socket calls Wine needs (moby/moby#52506).
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -75,17 +65,17 @@ jobs:
         shell: bash
         run: |
           source DEPENDENCIES.env
-          echo "msconvert_repository=$MSCONVERT_CLI_REPOSITORY" >> "$GITHUB_OUTPUT"
-          echo "msconvert_ref=$MSCONVERT_CLI_REF" >> "$GITHUB_OUTPUT"
+          echo "rawbridge_repository=$RAWBRIDGE_REPOSITORY" >> "$GITHUB_OUTPUT"
+          echo "rawbridge_ref=$RAWBRIDGE_REF" >> "$GITHUB_OUTPUT"
           echo "mzmlpy_repository=$MZMLPY_REPOSITORY" >> "$GITHUB_OUTPUT"
           echo "mzmlpy_ref=$MZMLPY_REF" >> "$GITHUB_OUTPUT"
           echo "spxtacular_repository=$SPXTACULAR_REPOSITORY" >> "$GITHUB_OUTPUT"
           echo "spxtacular_ref=$SPXTACULAR_REF" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          repository: ${{ steps.dependencies.outputs.msconvert_repository }}
-          ref: ${{ steps.dependencies.outputs.msconvert_ref }}
-          path: msconvert-cli
+          repository: ${{ steps.dependencies.outputs.rawbridge_repository }}
+          ref: ${{ steps.dependencies.outputs.rawbridge_ref }}
+          path: rawbridge
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: ${{ steps.dependencies.outputs.mzmlpy_repository }}
@@ -96,8 +86,6 @@ jobs:
           repository: ${{ steps.dependencies.outputs.spxtacular_repository }}
           ref: ${{ steps.dependencies.outputs.spxtacular_ref }}
           path: spxtacular
-      - name: Apply pinned converter correction
-        run: git -C msconvert-cli apply "$GITHUB_WORKSPACE/spectarr/release/dependency-patches/msconvert-cli-sage.patch"
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
           node-version: "26"

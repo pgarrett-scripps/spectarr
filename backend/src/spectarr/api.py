@@ -1763,7 +1763,7 @@ def request_derivative(run_id: str, payload: DerivativeRequest, session: Session
                 ConversionRecipe(
                     name=f"default-{payload.format.lower()}",
                     description=f"Default {payload.format} conversion profile.",
-                    converter="msconvert",
+                    converter="rawbridge",
                     output_format=payload.format,
                     parameters={
                         "filters": [],

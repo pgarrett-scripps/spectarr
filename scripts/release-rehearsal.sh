@@ -75,12 +75,6 @@ fi
 } > "$env_file"
 
 compose=(docker compose --project-name "$project_name" --env-file "$env_file" -f "$compose_file")
-if [[ -n ${SPECTARR_MSCONVERT_RS_TEST_BINARY:-} ]]
-then
-  export SPECTARR_MSCONVERT_RS_BINARY="$SPECTARR_MSCONVERT_RS_TEST_BINARY"
-  export SPECTARR_SMOKE_NATIVE=true
-  compose+=(-f "$(dirname "$compose_file")/compose.native.yaml")
-fi
 "${compose[@]}" config --quiet
 if [[ ${SPECTARR_REHEARSAL_PULL:-true} == "true" ]]
 then

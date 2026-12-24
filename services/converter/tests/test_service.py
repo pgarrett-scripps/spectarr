@@ -1,20 +1,17 @@
 from __future__ import annotations
 
 import gzip
-import os
 import tempfile
 import threading
 import unittest
 from pathlib import Path
-from types import SimpleNamespace
-from unittest.mock import Mock, patch
 
 from mzmlpy import AccessStrategy, Mzml
 from mzmlpy.embedded_indexed_gzip import is_embedded_indexed_gzip
 
 from spectarr_converter.models import OutputFormat, ConversionRequest
-from spectarr_converter.recipes import Recipe, get_recipe
-from spectarr_converter.service import ConversionService, MsconvertCliRunner, ProcessReport
+from spectarr_converter.recipes import Recipe
+from spectarr_converter.service import ConversionService, ProcessReport
 
 
 class FakeRunner:
@@ -38,7 +35,6 @@ class FakeRunner:
         source: Path,
         output_dir: Path,
         recipe: Recipe,
-        image: str,
         source_name: str | None = None,
         cancel_event=None,
         progress=None,
@@ -49,7 +45,7 @@ class FakeRunner:
             self.return_code,
             "converter output",
             self.stderr,
-            ("docker", "run", image),
+            ("rawbridge", "convert"),
             "1.2.0",
             self.cancelled,
         )
@@ -94,7 +90,7 @@ class ConversionServiceTests(unittest.TestCase):
             self.assertEqual(reader.access_strategy, AccessStrategy.EMBEDDED)
         self.assertEqual(len(result.outputs[0].sha256), 64)
         self.assertEqual(result.converter_version, "1.2.0")
-        self.assertEqual(result.command, ["docker", "run", result.image])
+        self.assertEqual(result.command, ["rawbridge", "convert"])
 
     def test_rejects_source_outside_allowlist(self) -> None:
         outside = self.root / "outside.raw"
@@ -124,10 +120,6 @@ class ConversionServiceTests(unittest.TestCase):
         result = service.convert(ConversionRequest("job-truncated", str(self.source), "archival-mzml-v1"))
         self.assertEqual(result.status, "failed")
         self.assertEqual(result.outputs, [])
-
-    def test_rejects_unpinned_image(self) -> None:
-        with self.assertRaisesRegex(ValueError, "pinned"):
-            ConversionService(self.root / "scratch", (self.source_root,), image="pwiz:latest")
 
     def test_failed_validation_is_not_published_as_output(self) -> None:
         service = ConversionService(
@@ -164,105 +156,6 @@ class ConversionServiceTests(unittest.TestCase):
         )
         self.assertEqual(result.status, "cancelled")
         self.assertIsNone(result.scratch_path)
-
-    def test_input_mounts_are_read_only(self) -> None:
-        command = [
-            "docker",
-            "run",
-            "-v",
-            "/data:/input",
-            "-v",
-            "/tmp/out:/output",
-            "image:1",
-        ]
-        rewritten = MsconvertCliRunner._make_input_mounts_read_only(command)
-        self.assertIn("/data:/input:ro", rewritten)
-        self.assertIn("/tmp/out:/output", rewritten)
-
-    def test_content_addressed_file_can_keep_original_name_in_container(self) -> None:
-        command = ["docker", "run", "-v", "/store/ab:/input", "image:1", "/input/hash"]
-        rewritten = MsconvertCliRunner._alias_file_mount(command, Path("/store/ab/hash"), "sample.raw")
-        self.assertIn("/store/ab/hash:/input/sample.raw", rewritten)
-        self.assertIn("/input/sample.raw", rewritten)
-
-    def test_maps_worker_paths_for_host_docker_daemon(self) -> None:
-        runner = MsconvertCliRunner(Path("/data"), Path("/host/project/data"))
-        command = ["docker", "run", "-v", "/data/storage/hash:/input/sample.raw", "image:1"]
-        rewritten = runner._map_docker_mount_sources(command)
-        self.assertIn("/host/project/data/storage/hash:/input/sample.raw", rewritten)
-
-    def test_maps_worker_paths_with_the_most_specific_mount(self) -> None:
-        runner = MsconvertCliRunner(
-            mount_map={"/data": "/host/data", "/data/storage": "/tank/spectarr"}
-        )
-        command = [
-            "docker",
-            "run",
-            "-v",
-            "/data/storage/hash:/input/sample.raw",
-            "-v",
-            "/data/scratch/job:/output",
-            "image:1",
-        ]
-        rewritten = runner._map_docker_mount_sources(command)
-        self.assertIn("/tank/spectarr/hash:/input/sample.raw", rewritten)
-        self.assertIn("/host/data/scratch/job:/output", rewritten)
-
-    def test_mount_map_is_read_from_the_environment(self) -> None:
-        environment = {"SPECTARR_DOCKER_MOUNT_MAP": '{"/data": "/host/data", "/data/storage": "/tank/s"}'}
-        with patch.dict(os.environ, environment, clear=False):
-            runner = MsconvertCliRunner()
-        command = ["docker", "run", "-v", "/data/storage/hash:/input/a.raw", "image:1"]
-        self.assertIn("/tank/s/hash:/input/a.raw", runner._map_docker_mount_sources(command))
-
-    def test_runner_names_conversion_container_for_cancellation(self) -> None:
-        output_dir = self.root / "output"
-        output_dir.mkdir()
-        converter = Mock()
-        converter.build_docker_command.return_value = ["docker", "run", "image:1"]
-        converter.execute_command.return_value = SimpleNamespace(
-            return_code=0,
-            stdout="",
-            stderr="",
-            command=("docker", "run", "image:1"),
-            tool_version="1.2.0",
-            cancelled=False,
-        )
-        with patch("msconvert_cli.converter.SimplePWizConverter", return_value=converter):
-            MsconvertCliRunner().run(
-                self.source,
-                output_dir,
-                get_recipe("archival-mzml-v1"),
-                "pwiz:1",
-            )
-        container_name = converter.build_docker_command.call_args.kwargs["container_name"]
-        self.assertTrue(container_name.startswith("spectarr-msconvert-"))
-        self.assertEqual(converter.execute_command.call_args.kwargs["container_name"], container_name)
-        command = converter.execute_command.call_args.args[0]
-        self.assertIn("--network", command)
-        self.assertEqual(command[command.index("--network") + 1], "none")
-        self.assertEqual(command[command.index("--cap-drop") + 1], "ALL")
-        self.assertIn("no-new-privileges", command)
-
-    def test_named_config_is_copied_into_the_shared_job_directory(self) -> None:
-        config = self.root / "sage.txt"
-        config.write_text("mzML=true\n")
-        runner = FakeRunner(b'<?xml version="1.0"?><mzML></mzML>')
-        service = ConversionService(self.root / "scratch", (self.source_root,), runner=runner)
-        named = Recipe("Sage", 1, get_recipe("archival-mzml-v1").output_format, (), config)
-        with patch("spectarr_converter.service.compile_recipe", return_value=named):
-            result = service.convert(
-                ConversionRequest(
-                    "job-config",
-                    str(self.source),
-                    "sage",
-                    recipe_definition={"name": "Sage"},
-                )
-            )
-        self.assertEqual(result.status, "succeeded")
-        self.assertIsNotNone(runner.recipe)
-        runtime_config = result.scratch_path and Path(result.scratch_path) / "msconvert-config.txt"
-        self.assertEqual(runner.recipe.config_path, runtime_config)
 
 
 if __name__ == "__main__":

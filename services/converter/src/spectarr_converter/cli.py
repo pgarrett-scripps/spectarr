@@ -9,7 +9,7 @@ import sys
 from pathlib import Path
 
 from .models import ConversionRequest
-from .service import ConversionService, PINNED_DEFAULT_IMAGE
+from .service import ConversionService
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -17,7 +17,6 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("request", help="JSON request file, or - for standard input")
     parser.add_argument("--scratch-root", default=os.getenv("SPECTARR_SCRATCH_ROOT", "/var/lib/spectarr/scratch"))
     parser.add_argument("--source-root", action="append", default=None)
-    parser.add_argument("--image", default=os.getenv("SPECTARR_MSCONVERT_IMAGE", PINNED_DEFAULT_IMAGE))
     return parser
 
 
@@ -29,7 +28,6 @@ def main() -> int:
     service = ConversionService(
         scratch_root=Path(args.scratch_root),
         allowed_source_roots=tuple(Path(root) for root in roots),
-        image=args.image,
     )
     result = service.convert(request)
     print(json.dumps(result.to_dict(), sort_keys=True))

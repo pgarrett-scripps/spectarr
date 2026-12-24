@@ -72,7 +72,7 @@ make test
 
 The check fails when container constraints differ from the backend lock or omit a core API dependency. Service installs use the same constraints. Python linting covers backend source and tests. Incremental type checking currently covers the backup and locking modules.
 
-Source builds require the sibling commits listed in `DEPENDENCIES.env`. Development checkouts may have advanced beyond those versions. Supply `MSCONVERT_CLI_SOURCE`, `MZMLPY_SOURCE`, and `SPXTACULAR_SOURCE` to Make when using separate pinned checkouts. Compose accepts `SPECTARR_MSCONVERT_CLI_SOURCE`, `SPECTARR_MZMLPY_SOURCE`, and `SPECTARR_SPXTACULAR_SOURCE` for the corresponding build contexts.
+Source builds require the sibling commits listed in `DEPENDENCIES.env`. Development checkouts may have advanced beyond those versions. Supply `MZMLPY_SOURCE` and `SPXTACULAR_SOURCE` to Make when using separate pinned checkouts. Compose accepts `SPECTARR_RAWBRIDGE_SOURCE`, `SPECTARR_MZMLPY_SOURCE`, and `SPECTARR_SPXTACULAR_SOURCE` for the corresponding build contexts.
 
 Release runs execute component and integration CI, build a candidate image, and rehearse that exact digest. Stable version and `latest` tags are promoted only after the candidate rehearsal and Windows installer checks succeed. Manual workflow dispatch rehearses a candidate without promoting stable tags. Release runs are serialized.
 

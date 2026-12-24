@@ -4,20 +4,20 @@ Set `SPECTARR_MCP_PUBLIC_URL` to the endpoint clients should use when publishing
 
 ## Conversion ownership
 
-MassSpec owns job state, artifact records, storage promotion, retention, and provenance. The converter service owns one ProteoWizard invocation and returns a structured result. `msconvert-cli` remains the low-level Docker command builder.
+Spectarr owns job state, artifact records, storage promotion, retention, and provenance. The converter service runs one [rawbridge](https://github.com/pgarrett-scripps/rawbridge) process per job inside the application container and returns a structured result.
 
 The backend should execute conversion jobs in this order:
 
 1. Resolve the source artifact to an allowed local path.
-2. send a typed request with a backend-generated job ID and recipe name.
+2. Send a typed request with a backend-generated job ID and recipe name.
 3. Receive the structured result.
 4. Verify the reported checksum while promoting the file into managed artifact storage.
 5. Create the derived artifact and provenance records in one database transaction.
 6. Delete scratch data only after promotion succeeds.
 
-The source mount is read-only. A failed conversion remains isolated in its job scratch directory. Only validated outputs appear in a successful result.
+The converter only reads the source, and Spectarr checks that a source file did not change during conversion. A failed conversion remains isolated in its job scratch directory. Only validated outputs appear in a successful result.
 
-Content-addressed source files may not retain their original extension on disk. The worker bind-mounts those files under the recorded original filename inside the container so ProteoWizard can still identify the vendor format. Directory bundles retain their original root name.
+Content-addressed source files may not retain their original extension on disk. The worker links those files into the job directory under the recorded original filename so rawbridge can still identify the vendor format. Directory bundles retain their original root name.
 
 ## Current recipes
 
@@ -27,21 +27,17 @@ Content-addressed source files may not retain their original extension on disk. 
 
 Recipes are versioned because filter changes can alter scientific results. The service does not accept arbitrary command arguments.
 
-## msconvert-cli library contract
+## rawbridge contract
 
-MassSpec requires `msconvert-cli` 1.2 or newer. That release provides:
+`DEPENDENCIES.env` pins the rawbridge commit, and the image build compiles it from source. For every job, Spectarr:
 
-- A public structured result containing outputs, checksums, logs, duration, command metadata, and tool version
-- A public command builder and single-job library method
-- Native read-only input and configuration mounts
-- A pinned default image
-- Atomic discovery of `.d` and other directory-based vendor bundles
-- Output validation hooks
-- Cancellation events and phase progress callbacks
+- Reads the rawbridge version and checksums the executable before and after conversion
+- Checks the version when a recipe pins one
+- Requires a successful rawbridge report that lists each output and its size
+- Validates the output format before promoting the file into managed storage
+- Stops the converter process when the job is cancelled
 
-MassSpec adds format-specific scientific validation before promoting any output into managed storage. The upstream package owns Docker command construction and process metadata. This keeps MassSpec off private package methods and makes the integration independently testable.
-
-MassSpec should keep one layer of concurrency. The job worker schedules individual conversion jobs, and msconvert-cli should run one acquisition per call.
+The derivative records the version, executable checksum, command, and full report. The job worker runs one acquisition per rawbridge process.
 
 ## MCP boundary
 

@@ -1,13 +1,17 @@
-"""Versioned and allowlisted msconvert recipes."""
+"""Versioned and allowlisted conversion recipes."""
 
 from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Any
 
 from .models import OutputFormat
+
+
+CONVERTER = "rawbridge"
+# Jobs queued before rawbridge replaced ProteoWizard carry this name in their snapshot.
+LEGACY_CONVERTER = "msconvert"
 
 
 @dataclass(frozen=True)
@@ -18,8 +22,6 @@ class Recipe:
     version: int
     output_format: OutputFormat
     arguments: tuple[str, ...]
-    config_path: Path | None = None
-    converter: str = "msconvert"
     converter_version: str | None = None
 
 
@@ -45,22 +47,74 @@ RECIPES: dict[str, Recipe] = {
 }
 
 
-def _loss_policy_arguments(value: Any) -> list[str]:
-    """Validate every policy field before compiling enforceable native arguments."""
-    if not isinstance(value, dict) or set(value) - {"deny", "require"}:
-        raise ValueError("loss_policy must be an object with only deny and require fields")
-    choices = {
-        "deny": {"unqualified-calibration", "precision-reduction", "mobility-collapse", "chromatogram-loss", "reduced-text-metadata", "experimental-processing"},
-        "require": {"polarity", "precursor-isolation", "precursor-target", "collision-energy", "precursor-charge"},
+@dataclass(frozen=True)
+class Preset:
+    """Fixed settings for one search engine."""
+
+    output_format: OutputFormat
+    arguments: tuple[str, ...]
+
+
+def _preset(output_format: OutputFormat, flags: tuple[str, ...], filters: tuple[str, ...]) -> Preset:
+    arguments = [f"--{output_format.value}", *flags]
+    for value in filters:
+        arguments.extend(["--filter", value])
+    return Preset(output_format, tuple(arguments))
+
+
+_COMPACT_MZML = ("--32", "--mz32", "--inten32", "--zlib", "--gzip")
+_CASANOVO_FILTERS = (
+    "peakPicking vendor msLevel=1",
+    "msLevel 2",
+    "mzWindow [50,2500]",
+    "MS2Denoise",
+    "threshold count 200 most-intense",
+    "metadataFixer",
+)
+
+PRESETS: dict[str, Preset] = {
+    "sage": _preset(
+        OutputFormat.MZML,
+        _COMPACT_MZML,
+        ("peakPicking vendor msLevel=1-", "zeroSamples removeExtra", "metadataFixer"),
+    ),
+    "biosaur": _preset(
+        OutputFormat.MZML,
+        (),
+        (
+            "peakPicking true 1-",
+            "msLevel 1",
+            "MS2Deisotope",
+            "zeroSamples removeExtra",
+            "threshold absolute 1 most-intense",
+        ),
+    ),
+    "blitzff": _preset(
+        OutputFormat.MZML,
+        _COMPACT_MZML,
+        ("peakPicking vendor msLevel=1", "msLevel 1", "zeroSamples removeExtra"),
+    ),
+    "casanovo": _preset(OutputFormat.MZML, ("--32",), _CASANOVO_FILTERS),
+    "casanovo_mgf": _preset(OutputFormat.MGF, (), _CASANOVO_FILTERS),
+}
+
+# Settings of the retired msconvert-rs backend. Ignoring one would change what the recipe asks for.
+_RETIRED_PARAMETERS = frozenset(
+    {
+        "stored_centroids",
+        "allow_experimental",
+        "allow_approximate_calibration",
+        "mobility_collapse",
+        "bruker_frames",
+        "require_retention_time",
+        "require_mobility",
+        "timeout_seconds",
+        "max_memory_mb",
+        "max_temp_bytes",
+        "max_decompressed_bytes",
+        "max_peaks_per_spectrum",
     }
-    arguments = []
-    for name, flag in (("deny", "--forbid-loss"), ("require", "--require-field")):
-        items = value.get(name, [])
-        if not isinstance(items, list) or any(not isinstance(item, str) or item not in choices[name] for item in items):
-            raise ValueError(f"loss_policy.{name} must be a list of supported policy names")
-        for item in items:
-            arguments.extend([flag, item])
-    return arguments
+)
 
 
 def get_recipe(name: str) -> Recipe:
@@ -74,12 +128,13 @@ def get_recipe(name: str) -> Recipe:
 
 
 def compile_recipe(definition: dict[str, Any], overrides: dict[str, Any] | None = None) -> Recipe:
-    """Compile the backend's typed recipe schema into safe msconvert arguments."""
+    """Compile the backend's typed recipe schema into safe rawbridge arguments."""
 
-    if definition.get("converter") == "msconvert-rs":
-        return _compile_native_recipe(definition, overrides)
-    if definition.get("converter") != "msconvert":
-        raise ValueError("Only the msconvert converter and explicit msconvert-rs backend are supported")
+    if definition.get("converter") not in {CONVERTER, LEGACY_CONVERTER}:
+        raise ValueError(
+            f"Unsupported converter {definition.get('converter')!r}. Spectarr converts with rawbridge. "
+            "Queue this job again to use the current recipe"
+        )
     raw_format = str(definition.get("output_format", ""))
     formats = {value.value.lower(): value for value in OutputFormat}
     try:
@@ -87,36 +142,31 @@ def compile_recipe(definition: dict[str, Any], overrides: dict[str, Any] | None 
     except KeyError as error:
         raise ValueError(f"Unsupported output format: {raw_format}") from error
     parameters = dict(definition.get("parameters") or {})
-    if "allow_approximate_calibration" in parameters and not isinstance(parameters["allow_approximate_calibration"], bool):
-        raise ValueError("allow_approximate_calibration must be boolean")
-    native_only = {"stored_centroids", "allow_experimental", "allow_approximate_calibration", "mobility_collapse", "bruker_frames", "require_retention_time", "require_mobility", "timeout_seconds", "max_memory_mb", "max_temp_bytes", "max_decompressed_bytes", "max_peaks_per_spectrum"}
-    if any(parameters.get(name) for name in native_only) or parameters.get("compression_level") is not None:
-        raise ValueError("Native conversion policies require an explicit msconvert-rs recipe")
+    retired = sorted(name for name in _RETIRED_PARAMETERS if parameters.get(name))
+    if parameters.get("compression_level") is not None:
+        retired.append("compression_level")
+    if any((parameters.get("loss_policy") or {}).values()):
+        retired.append("loss_policy")
+    if retired:
+        raise ValueError(f"Recipe uses settings that are no longer supported: {', '.join(retired)}")
     updates = dict(overrides or {})
-    unknown = set(updates) - {"filters", "mz_precision", "intensity_precision", "compression", "indexed", "loss_policy"}
+    unknown = set(updates) - {"filters", "mz_precision", "intensity_precision", "compression", "indexed"}
     if unknown:
         raise ValueError(f"Unsupported recipe override fields: {', '.join(sorted(unknown))}")
     parameters.update(updates)
-    if _loss_policy_arguments(parameters.get("loss_policy", {})):
-        raise ValueError("Loss policies require an explicit msconvert-rs recipe")
     preset_name = parameters.get("preset")
     if preset_name:
-        try:
-            from msconvert_cli.presets import PresetConfig, get_preset_config_path
-        except ImportError as error:
-            raise ValueError("MSCLI named presets are unavailable in this worker") from error
-        preset = PresetConfig.from_name(str(preset_name))
+        preset = PRESETS.get(str(preset_name))
         if preset is None:
-            raise ValueError(f"Unknown MSCLI preset: {preset_name}")
-        config_path = get_preset_config_path(preset)
-        if config_path is None:
-            raise ValueError(f"MSCLI preset config is missing: {preset_name}")
+            raise ValueError(f"Unknown preset: {preset_name}")
+        if preset.output_format != output_format:
+            raise ValueError(f"{preset_name} produces {preset.output_format.value}, not {output_format.value}")
         return Recipe(
             name=str(definition.get("name") or preset_name),
             version=int(definition.get("revision") or 1),
             output_format=output_format,
-            arguments=(),
-            config_path=config_path,
+            arguments=preset.arguments,
+            converter_version=_converter_version(definition),
         )
     arguments = [f"--{output_format.value}"]
     mz_precision = _precision(parameters.get("mz_precision", 64), "m/z")
@@ -138,7 +188,13 @@ def compile_recipe(definition: dict[str, Any], overrides: dict[str, Any] | None 
         version=int(definition.get("revision") or 1),
         output_format=output_format,
         arguments=tuple(arguments),
+        converter_version=_converter_version(definition),
     )
+
+
+def _converter_version(definition: dict[str, Any]) -> str | None:
+    value = definition.get("converter_version")
+    return str(value) if value else None
 
 
 def _precision(value: Any, label: str) -> int:
@@ -167,9 +223,11 @@ def _compile_filter(filter_value: Any) -> str:
         if orientation not in {"most-intense", "least-intense"}:
             raise ValueError("Invalid threshold orientation")
         value = float(filter_value["value"])
-        if value < 0:
-            raise ValueError("Threshold value cannot be negative")
-        return f"threshold {threshold_type} {value:g} {orientation}"
+        if not math.isfinite(value) or value < 0:
+            raise ValueError("Threshold value must be finite and nonnegative")
+        # A relative threshold is a fraction of the base peak intensity.
+        threshold_name = "bpi-relative" if threshold_type == "relative" else threshold_type
+        return f"threshold {threshold_name} {value:g} {orientation}"
     raise ValueError(f"Unsupported conversion filter: {kind}")
 
 
@@ -184,80 +242,3 @@ def _levels(value: Any) -> str:
     if levels != list(range(levels[0], levels[-1] + 1)):
         raise ValueError("MS levels must form a continuous range")
     return f"{levels[0]}-{levels[-1]}"
-
-
-def _compile_native_recipe(definition: dict[str, Any], overrides: dict[str, Any] | None) -> Recipe:
-    """Compile the explicitly selected native backend without translating vendor algorithms."""
-
-    supported = {"mzml": OutputFormat.MZML, "mgf": OutputFormat.MGF, "ms2": OutputFormat.MS2}
-    output_format = supported.get(str(definition.get("output_format", "")).lower())
-    if output_format is None:
-        raise ValueError("msconvert-rs supports mzML, MGF and MS2 output")
-    flags = {
-        "stored_centroids", "allow_experimental", "allow_approximate_calibration", "mobility_collapse", "bruker_frames",
-        "require_retention_time", "require_mobility",
-    }
-    limits = {"timeout_seconds", "max_memory_mb", "max_temp_bytes", "max_decompressed_bytes", "max_peaks_per_spectrum"}
-    allowed = flags | limits | {"preset", "filters", "mz_precision", "intensity_precision", "compression", "compression_level", "indexed", "loss_policy"}
-    parameters = dict(definition.get("parameters") or {})
-    parameters.update(overrides or {})
-    unknown = set(parameters) - allowed
-    if unknown:
-        raise ValueError(f"Unsupported native recipe fields: {', '.join(sorted(unknown))}")
-    if parameters.get("preset"):
-        raise ValueError("ProteoWizard presets cannot run on the native backend")
-    if parameters.get("compression", "zlib") not in {"zlib", "none"}:
-        raise ValueError("Native backend does not support Numpress compression")
-    arguments = [f"--{output_format.value}"]
-    arguments.extend(_loss_policy_arguments(parameters.get("loss_policy", {})))
-    if parameters.get("allow_approximate_calibration") and parameters.get("allow_experimental") is not True:
-        raise ValueError("allow_approximate_calibration requires allow_experimental")
-    compression_level = parameters.get("compression_level")
-    if compression_level is not None:
-        if isinstance(compression_level, bool) or not isinstance(compression_level, int) or not 0 <= compression_level <= 9:
-            raise ValueError("compression_level must be an integer from 0 to 9")
-        if output_format != OutputFormat.MZML or parameters.get("compression", "zlib") != "zlib":
-            raise ValueError("compression_level requires native mzML with zlib")
-        arguments.extend(["--compression-level", str(compression_level)])
-    if output_format == OutputFormat.MZML:
-        for name, prefix, default in [("mz_precision", "mz", 64), ("intensity_precision", "inten", 64)]:
-            arguments.append(f"--{prefix}{_precision(parameters.get(name, default), name)}")
-        compression = parameters.get("compression", "zlib")
-        if compression not in {"zlib", "none"}:
-            raise ValueError("Native backend does not support Numpress compression")
-        arguments.append("--zlib" if compression == "zlib" else "--no-zlib")
-        if parameters.get("indexed", True) is False:
-            arguments.append("--noindex")
-    for name in sorted(flags):
-        value = parameters.get(name, False)
-        if not isinstance(value, bool):
-            raise ValueError(f"{name} must be boolean")
-        if value:
-            arguments.append("--" + name.replace("_", "-"))
-    for name in sorted(limits):
-        value = parameters.get(name, 0)
-        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
-            raise ValueError(f"{name} must be a nonnegative integer")
-        if value:
-            arguments.extend(["--" + name.replace("_", "-"), str(value)])
-    for item in parameters.get("filters", []):
-        if not isinstance(item, dict):
-            raise ValueError("Native filters must be typed objects")
-        if item.get("kind") == "peak_picking":
-            raise ValueError("Typed ProteoWizard peak picking cannot run on msconvert-rs. Select stored_centroids explicitly for stored Thermo peaks")
-        if item.get("kind") == "threshold":
-            if item.get("threshold_type") not in {"absolute", "count"} or item.get("orientation", "most-intense") != "most-intense":
-                raise ValueError("Native typed threshold supports absolute or count, most-intense only")
-            if not math.isfinite(float(item["value"])):
-                raise ValueError("Native threshold must be finite")
-            if item["threshold_type"] == "count" and not float(item["value"]).is_integer():
-                raise ValueError("Native peak count must be an integer")
-        arguments.extend(["--filter", _compile_filter(item)])
-    return Recipe(
-        name=str(definition.get("name") or "native-recipe"),
-        version=int(definition.get("revision") or 1),
-        output_format=output_format,
-        arguments=tuple(arguments),
-        converter="msconvert-rs",
-        converter_version=str(definition["converter_version"]) if definition.get("converter_version") else None,
-    )

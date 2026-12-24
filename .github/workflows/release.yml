@@ -50,18 +50,18 @@ jobs:
         shell: bash
         run: |
           source DEPENDENCIES.env
-          echo "msconvert_repository=$MSCONVERT_CLI_REPOSITORY" >> "$GITHUB_OUTPUT"
-          echo "msconvert_ref=$MSCONVERT_CLI_REF" >> "$GITHUB_OUTPUT"
+          echo "rawbridge_repository=$RAWBRIDGE_REPOSITORY" >> "$GITHUB_OUTPUT"
+          echo "rawbridge_ref=$RAWBRIDGE_REF" >> "$GITHUB_OUTPUT"
           echo "mzmlpy_repository=$MZMLPY_REPOSITORY" >> "$GITHUB_OUTPUT"
           echo "mzmlpy_ref=$MZMLPY_REF" >> "$GITHUB_OUTPUT"
           echo "spxtacular_repository=$SPXTACULAR_REPOSITORY" >> "$GITHUB_OUTPUT"
           echo "spxtacular_ref=$SPXTACULAR_REF" >> "$GITHUB_OUTPUT"
-      - name: Check out MSCLI
+      - name: Check out rawbridge
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          repository: ${{ steps.dependencies.outputs.msconvert_repository }}
-          ref: ${{ steps.dependencies.outputs.msconvert_ref }}
-          path: distribution/msconvert-cli
+          repository: ${{ steps.dependencies.outputs.rawbridge_repository }}
+          ref: ${{ steps.dependencies.outputs.rawbridge_ref }}
+          path: distribution/rawbridge
       - name: Check out mzmlpy
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -74,8 +74,6 @@ jobs:
           repository: ${{ steps.dependencies.outputs.spxtacular_repository }}
           ref: ${{ steps.dependencies.outputs.spxtacular_ref }}
           path: distribution/spxtacular
-      - name: Apply pinned converter correction
-        run: git -C distribution/msconvert-cli apply "$GITHUB_WORKSPACE/release/dependency-patches/msconvert-cli-sage.patch"
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4
         with:
@@ -99,7 +97,7 @@ jobs:
           push: true
           tags: ${{ steps.names.outputs.image }}:candidate-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
           build-contexts: |
-            msconvert_cli=./distribution/msconvert-cli
+            rawbridge_source=./distribution/rawbridge
             mzmlpy_source=./distribution/mzmlpy
             spxtacular_source=./distribution/spxtacular
           cache-from: type=gha
@@ -127,7 +125,7 @@ jobs:
         run: |
           version=$(tr -d '[:space:]' < VERSION)
           mkdir -p release/bundle
-          cp release/compose.yaml release/compose.backups.yaml release/compose.native.yaml release/.env.example release/README.md release/bundle/
+          cp release/compose.yaml release/compose.backups.yaml release/.env.example release/README.md release/bundle/
           cp release/dist/*.whl release/bundle/
           mkdir -p release/bundle/scripts release/bundle/examples
           cp scripts/backup.sh scripts/verify-backup.sh scripts/restore-test.sh scripts/smoke_test.py scripts/sqlite-soak.py scripts/vendor-acceptance.py scripts/agent-acceptance.py scripts/scientific-acceptance.py scripts/maintenance-acceptance.py scripts/release-rehearsal.sh release/bundle/scripts/
@@ -135,7 +133,7 @@ jobs:
           cp VERSION CHANGELOG.md SECURITY.md LICENSE NOTICE DEPENDENCIES.env constraints.txt release/bundle/
           cp docs/release-checklist.md release/bundle/
           cp docs/reliability-and-recovery.md docs/backup-integration.md release/bundle/
-          cp services/converter/README.md release/bundle/native-conversion.md
+          cp services/converter/README.md release/bundle/conversion.md
           cp release/notes.md docs/release-0.5.0.md docs/acceptance-0.5.0.json release/bundle/
           cp docs/getting-started.md docs/data-and-storage.md release/bundle/
           cp docs/external-inventory.md docs/agent-file-discovery.md docs/online-dataset-import.md docs/latest-dependency-migration-2026-09-25.md release/bundle/
@@ -158,8 +156,7 @@ jobs:
 
   smoke:
     needs: [image, bundle]
-    # Docker 29.4.2 on ubuntu-26.04 blocks the 32-bit socket calls Wine needs (moby/moby#52506).
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:

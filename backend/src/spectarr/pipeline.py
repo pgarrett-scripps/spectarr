@@ -100,7 +100,7 @@ def schedule_source_pipeline(session: Session, artifact: Artifact) -> list[Job]:
             if recipe is None:
                 recipe = ConversionRecipe(
                     name=recipe_name,
-                    converter="msconvert",
+                    converter="rawbridge",
                     output_format=output_format,
                     parameters={
                         "filters": [],

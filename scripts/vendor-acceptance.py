@@ -92,6 +92,28 @@ def convert_format(run_id: str, output_format: str, token: str | None) -> dict[s
     }
 
 
+def require_rawbridge(
+    artifact_id: str, spectra_count: int, token: str | None, *, exact: bool = True,
+) -> dict[str, object]:
+    """Check that rawbridge converted the source and kept every spectrum."""
+
+    metadata = smoke_test.json_call("GET", f"/artifacts/{artifact_id}", token=token)["metadata_json"]
+    if metadata.get("converter_backend") != "rawbridge":
+        raise RuntimeError(f"Artifact {artifact_id} was not converted by rawbridge")
+    conversion = metadata["converter_report"]["conversion"]
+    converted = conversion["stats"]["spectra"]["total"]
+    if converted < spectra_count or (exact and converted != spectra_count):
+        raise RuntimeError(f"rawbridge wrote {converted} spectra from a source with {spectra_count}")
+    return {
+        "artifact_id": artifact_id,
+        "converter_version": metadata["converter_library_version"],
+        "converter_image": metadata["converter_image"],
+        "spectra_count": converted,
+        "wall_time_s": conversion["wall_time_s"],
+        "warnings": conversion["warnings"],
+    }
+
+
 def cancel_and_retry(
     run_id: str,
     recipe_id: str,
@@ -203,7 +225,21 @@ def main() -> int:
 
     recipes = smoke_test.json_call("GET", "/recipes", token=token)
     mzml_recipe = next(recipe for recipe in recipes if recipe.get("output_format") == "mzML")
-    cancellation = cancel_and_retry(str(runs["large_raw"]["id"]), str(mzml_recipe["id"]), token)
+    # The Bruker conversion runs long enough to be cancelled while it is active.
+    cancellation = cancel_and_retry(str(runs["bruker"]["id"]), str(mzml_recipe["id"]), token)
+    large_output = convert_format(str(runs["large_raw"]["id"]), "mzML", token)
+    mzml_outputs = {
+        "thermo": thermo_outputs["mzML"]["artifact_id"],
+        "large_raw": large_output["artifact_id"],
+        "bruker": cancellation["output_artifact_id"],
+    }
+    conversions = {
+        # Direct Bruker extraction counts frames, and conversion writes one spectrum per mobility scan.
+        key: require_rawbridge(
+            str(artifact_id), int(summaries[key]["spectra_count"]), token, exact=key != "bruker",
+        )
+        for key, artifact_id in mzml_outputs.items()
+    }
 
     purge_payload = {
         "scope_type": "runs",
@@ -271,6 +307,8 @@ def main() -> int:
             "sha256": open_source["sha256"], "extraction": open_summary,
         },
         "thermo_outputs": thermo_outputs,
+        "large_output": large_output,
+        "conversions": conversions,
         "cancellation": cancellation,
         "reclamation": {
             "preview": reclaim_preview,

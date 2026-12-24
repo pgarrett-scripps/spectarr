@@ -10,9 +10,9 @@ Spectarr stores source acquisitions as immutable, checksummed artifacts. It prov
 | mzXML | File upload or server import | Native reader | Yes |
 | MGF | File upload or server import | Native reader | Yes |
 | MS2 | File upload or server import | Native reader | Yes |
-| Thermo RAW | File upload, server import, or agent | Direct reader or mzML derivative | Vendor reader required |
-| Bruker `.d` | Atomic directory acquisition | Direct reader or mzML derivative | Vendor reader required |
-| Other ProteoWizard vendor formats | Depends on acquisition packaging | Usually via mzML derivative | Depends on vendor support |
+| Thermo RAW | File upload, server import, or agent | Direct reader or mzML derivative | Yes |
+| Bruker `.d` | Atomic directory acquisition | Direct reader or mzML derivative | Yes |
+| Other vendor formats | Depends on acquisition packaging | Usually via mzML derivative | Depends on rawbridge support |
 
 Format recognition does not guarantee support for every instrument model or acquisition mode. See [recorded acceptance testing](acceptance-testing.md) and validate representative files from your instruments.
 
@@ -51,7 +51,7 @@ See [file discovery](agent-file-discovery.md) for stable IDs, server paths, dire
 
 ## Deployment boundaries
 
-The dashboard, API, reader, and workers share one application container. ProteoWizard conversions run in separate containers through the mounted Docker socket. The published image targets Linux x86-64. Windows and Linux instrument agents upload to the server.
+The dashboard, API, reader, and workers share one application container. Conversions run there too, as rawbridge processes. The published image targets Linux x86-64. Windows and Linux instrument agents upload to the server.
 
 Keep SQLite on a local filesystem. Bulk artifacts may live on separate storage through `SPECTARR_STORAGE_DIR`. Follow the [installation guide](../release/README.md#storage-and-permissions) before changing an existing deployment's paths.
 

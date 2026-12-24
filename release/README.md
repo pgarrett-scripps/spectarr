@@ -83,30 +83,11 @@ For an existing installation, back up, stop the app, and migrate the existing da
 
 Sizing depends on acquisition size and concurrent conversion work. Leave space for originals, derivatives, conversion scratch files, and backups. A small MGF demo does not represent vendor-processing resource needs.
 
-## Docker and vendor conversion
+## Vendor conversion
 
-The main container serves the dashboard, API, reader, and background workers. The converter launches separate ProteoWizard containers through the mounted Docker socket. Socket access gives that process control of its Docker daemon. Use a trusted server. A rootless Docker daemon limits that control to the daemon's user.
+One container serves the dashboard, API, reader, and background workers. It includes [rawbridge](https://github.com/pgarrett-scripps/rawbridge), an Apache-2.0 converter with its own readers for vendor files. Spectarr does not use ProteoWizard or vendor libraries, start other containers, or need access to the Docker socket.
 
-For an existing rootless daemon, set its actual socket path in `.env`:
-
-```dotenv
-DOCKER_SOCKET=/run/user/1000/docker.sock
-```
-
-The socket must already exist. Compose now fails immediately on a missing path instead of creating a directory in its place. Spectarr discovers its storage mounts through Docker. Set `SPECTARR_DOCKER_DATA_ROOT` only for custom runtimes where discovery is unavailable.
-
-The default ProteoWizard image name indicates agreement to its vendor licenses. Review those terms before vendor conversion. The published release notes describe known vendor-image security limitations. An ARM server or Docker-compatible alternative is not part of the tested deployment target.
-
-## Optional native converter
-
-The release archive includes `compose.native.yaml`. To enable it, set `SPECTARR_MSCONVERT_RS_BINARY` in `.env` to an absolute host path for a Linux x86-64 `msconvert-rs` executable compatible with Debian Trixie. Start with:
-
-```bash
-docker compose -f compose.yaml -f compose.native.yaml up -d
-docker compose -f compose.yaml -f compose.native.yaml exec spectarr /opt/native/msconvert-rs capabilities --json
-```
-
-The binary is mounted read-only and is not downloaded automatically. Native recipes must explicitly select `converter: "msconvert-rs"` through the API. ProteoWizard remains the default. Native conversion remains experimental for some vendor modes. The included `native-conversion.md` describes supported recipes and preservation policies.
+Support varies by vendor, instrument, and acquisition mode. SCIEX `.wiff2` files are not supported. The [recorded acceptance tests](https://github.com/pgarrett-scripps/spectarr/blob/main/docs/acceptance-testing.md) cover Thermo RAW and Bruker timsTOF files. Validate representative files from your own instruments before relying on converted data. The included `conversion.md` describes recipes and provenance. An ARM server is not part of the tested deployment target.
 
 ## Update or stop
 
@@ -119,7 +100,7 @@ docker compose up -d --wait
 
 The default image tag is `latest`. To pin a version, set `SPECTARR_VERSION` in `.env` to the version of the release you downloaded, or set `SPECTARR_IMAGE_REF` to a complete image reference with a digest. Read the target release notes before updating.
 
-Image updates do not replace your local Compose file. Review configuration changes in each release and merge them into your installation.
+Image updates do not replace your local Compose file. Review configuration changes in each release and merge them into your installation. When updating to 0.5.0, remove the Docker socket mount and the `SPECTARR_MSCONVERT_IMAGE`, `SPECTARR_DOCKER_DATA_ROOT`, and `DOCKER_SOCKET` settings. They are no longer used.
 
 To stop the app while keeping its data:
 
@@ -166,12 +147,10 @@ docker compose logs --tail=100 spectarr
 | Cannot open the app from another computer | Use the SSH tunnel above. `localhost` in your browser means your own computer. |
 | `Untrusted request host` | Add the exact DNS hostname to `SPECTARR_TRUSTED_HOSTS` and recreate the container. |
 | `Untrusted browser origin` behind HTTPS | Set the exact HTTPS origin in `SPECTARR_CORS_ORIGINS` and preserve Host at the proxy. |
-| Docker socket path is missing | Verify Docker is running and `DOCKER_SOCKET` points to its existing socket. |
 | Permission denied under `/data` | Check the configured UID and GID and the host directory or network-share permissions. |
 | Storage identity mismatch | Restore the expected storage mount before restarting. Do not remove markers just to bypass the check. |
 | Port already in use | Set `SPECTARR_PORT` or `SPECTARR_MCP_PORT` to a free port in `.env`. |
 | Unknown `--wait` option | Update to a current Docker Compose v2 plugin. |
-| Conversion fails with `wine: socket : Function not implemented` | Docker Engine 29.4.2 blocks 32-bit networking calls that Wine needs. Update Docker Engine to 29.4.3 or later. |
-| Conversion is slow on first use | Docker may still be pulling the vendor image. Inspect worker logs and available disk space. |
+| Conversion fails for one vendor file | Read the job error in the dashboard. It includes the message from rawbridge, such as an unsupported format or a truncated acquisition. |
 
 [All documentation](https://github.com/pgarrett-scripps/spectarr/blob/main/docs/README.md) · [Report a problem](https://github.com/pgarrett-scripps/spectarr/issues)
