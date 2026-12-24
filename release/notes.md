@@ -10,6 +10,7 @@ Spectarr 0.5.0 converts vendor files with the open-source rawbridge converter in
 - [rawbridge](https://github.com/pgarrett-scripps/rawbridge) is built into the image and runs every conversion. There is no separate converter image to download and no vendor license prompt.
 - The container no longer mounts the Docker socket, which gave the converter control of the host's Docker daemon.
 - Each derivative records the rawbridge version, executable checksum, and full conversion report.
+- Conversions stop promptly when cancelled and can be retried right away. Jobs also wait out storage cleanup and backups instead of failing.
 - Relative intensity thresholds now compile correctly, as a fraction of the base peak.
 
 ## Dependency updates
@@ -30,8 +31,6 @@ MCP defaults to loopback independently of dashboard access. Configure `SPECTARR_
 
 ## Operational limits
 
-Linux x86-64 with Docker Engine and Compose v2 remains the tested deployment target. rawbridge is young, and support varies by vendor and acquisition mode. SCIEX `.wiff2` files are not supported. Compare converted files with your current pipeline before switching production work. The application image audit reports no fixable vulnerabilities, but retains OS findings without available fixes. See the candidate acceptance record for the scan scope and exact image.
+Linux x86-64 with Docker Engine and Compose v2 remains the tested deployment target. rawbridge is young, and support varies by vendor and acquisition mode. SCIEX `.wiff2` files are not supported. Compare converted files with your current pipeline before switching production work. The application image audit reports no fixable vulnerabilities, but retains OS findings without available fixes. See the acceptance record for the scan scope and exact image.
 
 Instrument completion detection remains a heuristic. Validate actual acquisition behavior before unattended collection. The Windows acquisition-agent installer is unsigned. Verify its attached SHA-256 checksum before installation.
-
-Release promotion remains gated on the hosted Linux, Windows packaging, and exact-image rehearsal checks.

@@ -2,7 +2,7 @@
 
 Reviewed September 27, 2026. This prepares the repository for a Spectarr community announcement. No release, tag, or social post was published during this pass.
 
-October 11 follow-up: the completed 0.5.0 candidate is recorded in [release-0.5.0.md](release-0.5.0.md). The verification below describes the earlier September review.
+Follow-up: the 0.5.0 acceptance record is in [release-0.5.0.md](release-0.5.0.md). The verification below describes the earlier September review.
 
 ## Prepared
 
