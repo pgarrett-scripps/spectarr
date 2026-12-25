@@ -24,6 +24,31 @@ from .models import ConversionRequest, ConversionResult
 from .service import ConversionService
 
 MAINTENANCE_WAIT_SECONDS = 600.0
+# The API refuses form fields over 1 MiB, and the report shares one with the logs.
+REPORT_FIELD_LIMIT = 384 * 1024
+
+
+def bounded_report(report: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Replace the largest parts of an oversized report with null, so the output still uploads."""
+
+    if report is None or len(json.dumps(report)) <= REPORT_FIELD_LIMIT:
+        return report
+
+    def shrink(value: dict[str, Any], limit: int) -> dict[str, Any]:
+        return {
+            key: item
+            if len(json.dumps(item)) <= limit
+            else shrink(item, limit)
+            if isinstance(item, dict)
+            else None
+            for key, item in value.items()
+        }
+
+    for limit in (32 * 1024, 2 * 1024):
+        smaller = {**shrink(report, limit), "truncated": True}
+        if len(json.dumps(smaller)) <= REPORT_FIELD_LIMIT:
+            return smaller
+    return {"schema": report.get("schema"), "truncated": True}
 
 
 class WorkerApiError(RuntimeError):
@@ -273,6 +298,7 @@ class ApiConversionWorker:
                 return True
             raise
         attempts = int(claimed.get("attempts", 1))
+        result: ConversionResult | None = None
         try:
             artifact_id = str(claimed["input_artifact_id"])
             recipe_id = str(claimed["recipe_id"])
@@ -310,7 +336,7 @@ class ApiConversionWorker:
                     {
                         "converter_image": result.image,
                         "converter_backend": result.converter_backend,
-                        "converter_report": result.converter_report,
+                        "converter_report": bounded_report(result.converter_report),
                         "converter_library_version": result.converter_version,
                         "converter_command": result.command,
                         "duration_seconds": result.duration_seconds,
@@ -338,8 +364,6 @@ class ApiConversionWorker:
                 f"/api/v1/jobs/{job_id}",
                 {"state": "succeeded", "progress": 1.0, "output_artifact_id": uploaded["id"]},
             )
-            if result.scratch_path:
-                shutil.rmtree(result.scratch_path, ignore_errors=True)
         except Exception as conversion_error:
             if self.shutdown_event.is_set():
                 return True
@@ -354,6 +378,10 @@ class ApiConversionWorker:
                     # The job now belongs to its next attempt.
                     if update_error.status != 409:
                         raise
+        finally:
+            # The job keeps the error text. Partial outputs can be many gigabytes, so none are left behind.
+            if result is not None and result.scratch_path:
+                shutil.rmtree(result.scratch_path, ignore_errors=True)
         return True
 
     def run_forever(self, poll_seconds: float = 3.0) -> None:

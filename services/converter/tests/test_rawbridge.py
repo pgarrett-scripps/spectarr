@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import gzip
 import json
 import os
 import sys
@@ -87,10 +88,40 @@ class RawbridgeRunnerTests(unittest.TestCase):
         self.assertEqual([path.name for path in self.output.iterdir()], ["sample.mgf"])
         self.assertEqual((bundle / "analysis.tdf").read_bytes(), b"tdf")
 
+    def test_keeps_files_a_reader_creates_out_of_a_stored_bundle(self) -> None:
+        bundle = self.root / "sample.d"
+        (bundle / "1.m").mkdir(parents=True)
+        (bundle / "analysis.tdf").write_bytes(b"tdf")
+        (bundle / "1.m" / "method").write_bytes(b"method")
+        journal = '(source / "analysis.tdf-journal").write_text("x"); assert (source / "1.m" / "method").is_file()'
+        self.runner(journal).run(bundle, self.output, compile_recipe(definition()), "sample.d")
+        self.assertEqual(sorted(path.name for path in bundle.iterdir()), ["1.m", "analysis.tdf"])
+
+    def test_detects_a_bundle_that_changes_during_conversion(self) -> None:
+        bundle = self.root / "bundle"
+        bundle.mkdir()
+        (bundle / "analysis.tdf").write_bytes(b"tdf")
+        changing = f"Path({str(bundle / 'analysis.tdf')!r}).write_bytes(b'longer')"
+        with self.assertRaisesRegex(ValueError, "source directory changed"):
+            self.runner(changing).run(bundle, self.output, compile_recipe(definition()), "sample.d")
+
+    def test_stops_a_conversion_that_runs_too_long(self) -> None:
+        runner = RawbridgeRunner(self.runner("import time; time.sleep(30)").binary, timeout_seconds=1)
+        report = runner.run(self.source, self.output, compile_recipe(definition()), "sample.raw")
+        self.assertEqual(report.return_code, 124)
+        self.assertIn("did not finish within 1 seconds", report.stderr)
+
     def test_copies_the_source_when_it_cannot_be_linked(self) -> None:
         with patch("spectarr_converter.rawbridge.os.link", side_effect=OSError):
             self.runner().run(self.source, self.output, compile_recipe(definition()), "sample.raw")
         self.assertIn("raw", (self.output / "sample.mgf").read_text())
+
+    def test_unpacks_gzipped_mgf_for_the_converter(self) -> None:
+        self.source.write_bytes(gzip.compress(b"spectra"))
+        report = self.runner().run(self.source, self.output, compile_recipe(definition()), "sample.mgf.gz")
+        self.assertEqual([path.name for path in self.output.iterdir()], ["sample.mgf"])
+        self.assertIn("TITLE=spectra", (self.output / "sample.mgf").read_text())
+        self.assertEqual(report.conversion_report["source_name"], "sample.mgf.gz")
 
     def test_does_not_pass_spectarr_secrets_to_the_converter(self) -> None:
         with patch.dict(os.environ, {"SPECTARR_WORKER_TOKEN": "secret", "SPECTARR_SECRET_KEY": "secret"}):

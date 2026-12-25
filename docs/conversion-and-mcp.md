@@ -13,9 +13,9 @@ The backend should execute conversion jobs in this order:
 3. Receive the structured result.
 4. Verify the reported checksum while promoting the file into managed artifact storage.
 5. Create the derived artifact and provenance records in one database transaction.
-6. Delete scratch data only after promotion succeeds.
+6. Delete the scratch data once the job has succeeded, failed, or been cancelled.
 
-The converter only reads the source, and Spectarr checks that a source file did not change during conversion. A failed conversion remains isolated in its job scratch directory. Only validated outputs appear in a successful result.
+The converter only reads the source, and Spectarr checks that a source file did not change during conversion. A failed conversion leaves its error message on the job and no files. Only validated outputs appear in a successful result.
 
 Content-addressed source files may not retain their original extension on disk. The worker links those files into the job directory under the recorded original filename so rawbridge can still identify the vendor format. Directory bundles retain their original root name.
 

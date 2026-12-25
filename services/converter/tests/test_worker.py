@@ -11,7 +11,13 @@ from unittest.mock import MagicMock, Mock, patch
 
 from spectarr_converter.models import ConversionResult, OutputArtifact
 from spectarr_converter.service import ConversionService
-from spectarr_converter.worker import ApiConversionWorker, HttpWorkerApi, WorkerApiError
+from spectarr_converter.worker import (
+    REPORT_FIELD_LIMIT,
+    ApiConversionWorker,
+    HttpWorkerApi,
+    WorkerApiError,
+    bounded_report,
+)
 
 
 class FakeConverter:
@@ -112,6 +118,17 @@ class WorkerTests(unittest.TestCase):
             self.assertEqual(metadata["converter_command"], ["rawbridge", "convert"])
             self.assertEqual(metadata["container_format"], "plain")
 
+    def test_bounds_the_conversion_report_to_the_upload_field_limit(self) -> None:
+        report = {"schema": "s/1", "conversion": {"status": "ok", "warnings": ["w" * 100] * 10_000}}
+        self.assertEqual(
+            bounded_report(report),
+            {"schema": "s/1", "conversion": {"status": "ok", "warnings": None}, "truncated": True},
+        )
+        small = {"schema": "s/1", "conversion": {"warnings": ["w"]}}
+        self.assertIs(bounded_report(small), small)
+        many = {"schema": "s/1", **{f"key{index}": "x" * 1000 for index in range(1000)}}
+        self.assertLess(len(__import__("json").dumps(bounded_report(many))), REPORT_FIELD_LIMIT)
+
     def test_failed_conversion_marks_job_failed(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -154,7 +171,7 @@ class WorkerTests(unittest.TestCase):
 
             def convert(conversion_request, cancel_event=None, progress=None):
                 stopped_early.append(cancel_event.wait(10))
-                return Mock(status="cancelled", outputs=[], error="Conversion was cancelled")
+                return Mock(status="cancelled", outputs=[], error="Conversion was cancelled", scratch_path=None)
 
             api.post = post
             api.patch = update
@@ -184,6 +201,30 @@ class WorkerTests(unittest.TestCase):
             converter = ConversionService(root / "scratch", (root,), runner=Mock(run=run))
             self.assertTrue(ApiConversionWorker(api, converter).process_one())
             self.assertEqual(list((root / "scratch").iterdir()), [])
+
+    def test_removes_scratch_after_a_failed_conversion_or_upload(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = root / "source.raw"
+            source.write_bytes(b"raw")
+
+            def fail(source, output_dir, recipe, source_name, cancel_event, progress):
+                (output_dir / "partial.mzML").write_bytes(b"partial")
+                raise ValueError("unreadable source")
+
+            api = FakeApi(source)
+            converter = ConversionService(root / "scratch", (root,), runner=Mock(run=fail))
+            ApiConversionWorker(api, converter).process_one()
+            self.assertIn("unreadable source", api.patches[-1]["error"])
+            self.assertEqual(list((root / "scratch").iterdir()), [])
+
+            output = root / "job" / "source.mzML"
+            output.parent.mkdir()
+            output.write_text("<mzML></mzML>")
+            api.upload_artifact = Mock(side_effect=WorkerApiError(500, "upload refused"))
+            ApiConversionWorker(api, FakeConverter(output)).process_one()
+            self.assertIn("upload refused", api.patches[-1]["error"])
+            self.assertFalse(output.parent.exists())
 
     def test_maps_api_location_to_host_storage_root(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:

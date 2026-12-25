@@ -68,6 +68,11 @@ class RecipeCompilerTests(unittest.TestCase):
         )
         self.assertIn("--mzML", recipe.arguments)
 
+    def test_ignores_the_version_pin_of_the_previous_converter(self) -> None:
+        old = {"name": "old", "converter": "msconvert", "converter_version": "3.0.25", "output_format": "mzML"}
+        self.assertIsNone(compile_recipe(old).converter_version)
+        self.assertEqual(compile_recipe({**old, "converter": "rawbridge"}).converter_version, "3.0.25")
+
     def test_rejects_retired_converters_and_settings(self) -> None:
         with self.assertRaisesRegex(ValueError, "Queue this job again"):
             compile_recipe({"name": "old", "converter": "msconvert-rs", "output_format": "mzML"})
