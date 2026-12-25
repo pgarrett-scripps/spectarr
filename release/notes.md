@@ -6,6 +6,7 @@ Spectarr 0.5.2 fixes wrong MS levels in vendor files and spectra that would not 
 - **Large files:** scans in the middle or at the end of a large file no longer time out.
 - **Gzipped MGF:** these files are indexed and converted correctly. Earlier indexes could be empty.
 - **File lists and project libraries** load without one database query per file.
+- **Passwords:** the 12-character minimum is gone. Any password that is not empty works.
 - **Conversions** stop after four hours by default and no longer leave partial output behind when they fail.
 
 ## Upgrading

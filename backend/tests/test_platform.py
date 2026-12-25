@@ -235,6 +235,27 @@ async def test_password_change_revokes_other_sessions(client: AsyncClient, auth_
     assert new_login.status_code == 200
 
 
+async def test_any_non_empty_password_is_accepted(client: AsyncClient, auth_enabled) -> None:
+    created = await client.post("/api/v1/auth/bootstrap", json={"username": "admin", "password": "a"})
+    assert created.status_code < 300, created.text
+    headers = {"Authorization": f"Bearer {created.json()['access_token']}"}
+    user = await client.post(
+        "/api/v1/users",
+        json={"username": "reader", "display_name": "Reader", "password": "b", "role": "viewer"},
+        headers=headers,
+    )
+    assert user.status_code == 201, user.text
+    for current, new, expected in (("a", "c", 204), ("c", "c", 204), ("c", "", 422)):
+        changed = await client.post(
+            "/api/v1/auth/password",
+            json={"current_password": current, "new_password": new},
+            headers=headers,
+        )
+        assert changed.status_code == expected, changed.text
+    login = await client.post("/api/v1/auth/login", json={"username": "admin", "password": "c"})
+    assert login.status_code == 200
+
+
 async def test_login_throttling_persists_account_lock(client: AsyncClient, auth_enabled) -> None:
     await bootstrap(client)
     for _ in range(5):

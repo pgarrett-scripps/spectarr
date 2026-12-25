@@ -14,7 +14,7 @@ docker compose up -d --wait
 
 If you extracted the release archive, open that directory and run only `docker compose up -d --wait`. The first download can take a while. `--wait` returns when the container is healthy, rather than just started.
 
-Open [http://localhost:3280](http://localhost:3280). Create the first administrator with a password of at least 12 characters. Keep this initial setup private until the account exists.
+Open [http://localhost:3280](http://localhost:3280). Create the first administrator with any password you like. Keep this initial setup private until the account exists.
 
 The installation creates `data/` and `imports/`. It generates independent secrets in `data/.spectarr/runtime-secrets.json` and preserves them across container replacement. No default password or manually generated key is needed.
 

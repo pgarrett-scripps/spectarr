@@ -84,7 +84,7 @@ function UsersSettings() {
       <form onSubmit={event => void create(event)}><fieldset className="modal-fields form-fields" disabled={submitting}>
         <label><span>Username</span><input name="username" required autoFocus /></label>
         <label><span>Display name</span><input name="displayName" required /></label>
-        <label><span>Password</span><input name="password" type="password" required minLength={12} /></label>
+        <label><span>Password</span><input name="password" type="password" required /></label>
         <label><span>Role</span><select name="role" defaultValue="viewer"><option value="admin">Admin</option><option value="operator">Operator</option><option value="viewer">Viewer</option><option value="service">Service</option></select></label>
       </fieldset>{error && <div className="modal-error" role="alert">{error}</div>}<div className="modal-actions"><button type="button" className="button button-secondary" disabled={submitting} onClick={() => setCreating(false)}>Cancel</button><button type="submit" className="button button-primary" disabled={submitting}>{submitting ? 'Creating' : 'Create user'}</button></div></form>
     </section></div>}
@@ -156,8 +156,8 @@ function SecuritySettings() {
         }).catch(reason => setPasswordError(reason instanceof Error ? reason.message : 'Could not change the password')).finally(() => setChangingPassword(false))
       }}>
         <label><span>Current password</span><input name="currentPassword" type="password" required autoComplete="current-password" /></label>
-        <label><span>New password</span><input name="newPassword" type="password" required minLength={12} autoComplete="new-password" /></label>
-        <label><span>Confirm new password</span><input name="confirmation" type="password" required minLength={12} autoComplete="new-password" /></label>
+        <label><span>New password</span><input name="newPassword" type="password" required autoComplete="new-password" /></label>
+        <label><span>Confirm new password</span><input name="confirmation" type="password" required autoComplete="new-password" /></label>
         <button className="button button-secondary" type="submit" disabled={changingPassword}><LockKeyhole size={14} /> Change password</button>
         {passwordMessage && <div className="setting-success"><Check size={14} />{passwordMessage}</div>}
         {passwordError && <div className="modal-error setting-error" role="alert">{passwordError}</div>}

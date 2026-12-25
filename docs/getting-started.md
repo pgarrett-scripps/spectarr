@@ -1,6 +1,6 @@
 # Your first run
 
-[Install Spectarr](../release/README.md), open the dashboard, and create the first administrator account. Choose a password of at least 12 characters. This account is local to your server.
+[Install Spectarr](../release/README.md), open the dashboard, and create the first administrator account. Choose any password you like. This account is local to your server.
 
 ## Try the included sample
 

@@ -41,7 +41,7 @@ export function Login() {
       <div className="login-copy"><LockKeyhole size={21} /><h1>{bootstrapRequired ? 'Create the first admin' : 'Sign in'}</h1><p>{bootstrapRequired ? 'Secure this new Spectarr instance with a local administrator account.' : 'Use your local Spectarr account.'}</p></div>
       {!checking && !configurationError && <form onSubmit={event => void submit(event)}>
         <label><span>Username</span><input name="username" required autoComplete="username" autoFocus /></label>
-        <label><span>Password</span><input name="password" type="password" required minLength={bootstrapRequired ? 12 : undefined} autoComplete={bootstrapRequired ? 'new-password' : 'current-password'} /></label>
+        <label><span>Password</span><input name="password" type="password" required autoComplete={bootstrapRequired ? 'new-password' : 'current-password'} /></label>
         <button className="button button-primary" type="submit" disabled={submitting}>{submitting ? bootstrapRequired ? 'Creating admin' : 'Signing in' : bootstrapRequired ? 'Create admin' : 'Sign in'}</button>
       </form>}
       {checking && <div className="settings-placeholder">Checking the Spectarr API</div>}
