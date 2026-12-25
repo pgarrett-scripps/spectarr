@@ -74,6 +74,8 @@ Thermo RAW viewing also exposed a representation mismatch. The tiny fixture's fi
 
 When OpenMassSpec is installed, Thermo RAW and Bruker TDF viewing now use the same OpenMassSpec record identities, representations and peak arrays as extraction, then serializes them through Spxtacular's existing spectrum transport. It does not guess a replacement by position or aggregate several records into one. Tests cover MS1 and MS2 identities, peak arrays, precursor metadata, stream closure and rejection of a missing or wrong-level ID. Installations without OpenMassSpec retain the existing Spxtacular reader path. Native lookup through OpenMassSpec currently streams to the selected record, so latency on substantially larger acquisitions remains a performance item to measure.
 
+Update: rawbridge replaced OpenMassSpec for both extraction and viewing after 0.5.1. Both paths use the same reader, and lookup goes directly to the selected record.
+
 ## Scope of read-only discovery
 
 Read-only discovery is an optional catalog mode, not a prerequisite for automatic instrument upload. The local implementation is described in the [external inventory guide](external-inventory.md). Managed ingestion remains the default when MassSpec promises to preserve an acquisition.

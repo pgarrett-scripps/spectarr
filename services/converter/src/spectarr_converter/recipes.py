@@ -193,6 +193,9 @@ def compile_recipe(definition: dict[str, Any], overrides: dict[str, Any] | None 
 
 
 def _converter_version(definition: dict[str, Any]) -> str | None:
+    if definition.get("converter") == LEGACY_CONVERTER:
+        # An msconvert version says nothing about the rawbridge release that runs the job now.
+        return None
     value = definition.get("converter_version")
     return str(value) if value else None
 

@@ -1,9 +1,47 @@
+import pytest
 from sqlalchemy import event, select
 from sqlalchemy.orm import raiseload
 
 from spectarr.api import project_views
 from spectarr.database import SessionLocal, engine
 from spectarr.models import Artifact, Experiment, Project, Run, SdrfDocument, SdrfRow
+
+
+@pytest.mark.anyio
+async def test_file_lists_do_not_query_once_per_file(client):
+    with SessionLocal() as session:
+        project = Project(name="Files")
+        experiment = Experiment(project=project, name="Experiment")
+        session.add(project)
+        for index in range(30):
+            run = Run(experiment=experiment, name=f"Run {index}", source_class="open")
+            session.add(Artifact(
+                run=run, role="source", state="ready", format="mzml" if index % 3 else "raw",
+                original_filename=f"{index}.mzML", storage_key=str(index), library_path=f"files/{index}",
+                byte_size=1, sha256="a" * 64, metadata_json={"index": index},
+            ))
+        session.commit()
+        project_id = project.id
+
+    queries = []
+
+    def record_query(_connection, _cursor, statement, _parameters, _context, _many):
+        queries.append(statement)
+
+    event.listen(engine, "before_cursor_execute", record_query)
+    try:
+        listed = await client.get("/api/v1/artifacts")
+        list_queries = len(queries)
+        library = await client.get(f"/api/v1/projects/{project_id}/library")
+    finally:
+        event.remove(engine, "before_cursor_execute", record_query)
+
+    assert sorted(item["metadata_json"]["index"] for item in listed.json()) == list(range(30))
+    assert {name: value["artifact_count"] for name, value in library.json()["formats"].items()} == {
+        "mzml": 20, "raw": 10,
+    }
+    assert list_queries < 10
+    assert len(queries) - list_queries < 10
 
 
 def test_project_summaries_use_bounded_queries_without_loading_library_objects():

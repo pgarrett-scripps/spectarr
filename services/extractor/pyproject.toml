@@ -13,9 +13,6 @@ dependencies = [
   "mzmlpy[rapidgzip]>=0.10.1,<0.11",
 ]
 
-[project.optional-dependencies]
-openmassspec = ["openmassspec"]
-
 [project.scripts]
 spectarr-extractor-worker = "spectarr_extractor.worker:main"
 spectarr-spectrum-server = "spectarr_extractor.spectrum_server:main"

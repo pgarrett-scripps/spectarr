@@ -7,6 +7,7 @@ For each job, the service:
 - Accepts one source acquisition and one allowlisted, versioned recipe
 - Works in a new scratch directory and never changes the source
 - Runs rawbridge without Spectarr's settings or secrets in its environment
+- Stops a conversion after `SPECTARR_CONVERSION_TIMEOUT_SECONDS` (four hours by default, `0` for no limit)
 - Validates the outputs and records checksums, logs, and timings
 - Rewrites mzML as a self-indexed `.mzML.gz` through Spxtacular and mzMLPy
 

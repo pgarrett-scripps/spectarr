@@ -29,6 +29,7 @@ from .auth import (
 )
 from .config import get_settings
 from .database import get_session
+from .extraction_summary import summarize_payload
 from .library import LibraryMaterializer
 from .run_summary import METRIC_KEYS, select_run_extraction, summary_basis
 from .models import (
@@ -469,7 +470,7 @@ def create_extraction_result(
         result.warnings = payload.warnings
     else:
         session.add(result)
-    artifact.metadata_json = {**artifact.metadata_json, "latest_extraction": payload.payload}
+    artifact.metadata_json = {**artifact.metadata_json, "latest_extraction": summarize_payload(payload.payload)}
     artifact.run.metadata_json = {key: value for key, value in artifact.run.metadata_json.items() if key not in METRIC_KEYS}
     if existing is None:
         event = EventOutbox(

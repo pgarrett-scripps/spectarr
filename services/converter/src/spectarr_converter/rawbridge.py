@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gzip
 import hashlib
 import json
 import os
@@ -25,13 +26,18 @@ STDOUT_LIMIT = 4 * 1024 * 1024
 STDERR_LINE_LIMIT = 64 * 1024
 REPORT_LIMIT = 16 * 1024 * 1024
 VERSION_TIMEOUT_SECONDS = 15
+DEFAULT_TIMEOUT_SECONDS = 4 * 60 * 60
 
 
 class RawbridgeRunner:
     """Run rawbridge without a shell, supervise it and check what it reports."""
 
-    def __init__(self, binary: Path | None = None) -> None:
+    def __init__(self, binary: Path | None = None, timeout_seconds: float | None = None) -> None:
         self.binary = Path(binary or os.getenv("SPECTARR_RAWBRIDGE_BINARY") or DEFAULT_BINARY)
+        if timeout_seconds is None:
+            timeout_seconds = float(os.getenv("SPECTARR_CONVERSION_TIMEOUT_SECONDS") or DEFAULT_TIMEOUT_SECONDS)
+        # Zero turns the limit off.
+        self.timeout_seconds = max(0.0, timeout_seconds)
 
     def run(
         self,
@@ -49,6 +55,7 @@ class RawbridgeRunner:
         binary_hash = self._sha256(binary)
         identity = f"rawbridge@sha256:{binary_hash}"
         source_hash = self._sha256(source, cancel_event) if source.is_file() else None
+        source_listing = self._listing(source) if source.is_dir() else None
 
         with tempfile.TemporaryDirectory(prefix="rawbridge-", dir=output_dir.parent) as staging_name:
             staging = Path(staging_name)
@@ -79,7 +86,7 @@ class RawbridgeRunner:
             ]
             if progress:
                 progress("converting", 0.05)
-            completed = self._execute(command, cancel_event, environment)
+            completed = self._execute(command, cancel_event, environment, deadline=self.timeout_seconds)
             if completed.cancelled or completed.return_code:
                 return ProcessReport(
                     completed.return_code,
@@ -95,6 +102,8 @@ class RawbridgeRunner:
 
         if source_hash is not None and self._sha256(source, cancel_event) != source_hash:
             raise ValueError("The source file changed during conversion")
+        if source_listing is not None and self._listing(source) != source_listing:
+            raise ValueError("The source directory changed during conversion")
         if self._sha256(binary) != binary_hash:
             raise ValueError("The rawbridge executable changed during conversion")
         return ProcessReport(
@@ -146,19 +155,49 @@ class RawbridgeRunner:
     def _stage_source(source: Path, scientific_name: str, staging: Path) -> Path:
         """Present a stored source under its scientific filename without changing it."""
 
+        inputs = staging / "input"
+        if source.is_dir():
+            # Readers can create files beside the data, such as SQLite journals. Give them their own directory.
+            inputs.mkdir(mode=0o700)
+            staged = inputs / scientific_name
+            for directory, _names, files in os.walk(source):
+                target = staged / Path(directory).relative_to(source)
+                target.mkdir(mode=0o700)
+                for name in files:
+                    RawbridgeRunner._link_or_copy(Path(directory) / name, target / name)
+            return staged
+        if scientific_name.lower().endswith(".mgf.gz"):
+            # rawbridge opens gzipped mzML and mzXML itself, but not gzipped MGF.
+            inputs.mkdir(mode=0o700)
+            staged = inputs / scientific_name[: -len(".gz")]
+            with gzip.open(source, "rb") as packed, staged.open("wb") as unpacked:
+                shutil.copyfileobj(packed, unpacked, 1024 * 1024)
+            return staged
         if source.name == scientific_name:
             return source
-        inputs = staging / "input"
         inputs.mkdir(mode=0o700)
         staged = inputs / scientific_name
-        if source.is_dir():
-            staged.symlink_to(source, target_is_directory=True)
-            return staged
-        try:
-            os.link(source, staged)
-        except OSError:
-            shutil.copyfile(source, staged)
+        RawbridgeRunner._link_or_copy(source, staged)
         return staged
+
+    @staticmethod
+    def _link_or_copy(source: Path, target: Path) -> None:
+        try:
+            os.link(source, target)
+        except OSError:
+            shutil.copyfile(source, target)
+
+    @staticmethod
+    def _listing(source: Path) -> dict[str, tuple[int, int]]:
+        """Describe a bundle cheaply enough to compare it before and after a conversion."""
+
+        listing = {}
+        for directory, _names, files in os.walk(source):
+            for name in files:
+                path = Path(directory) / name
+                details = path.stat()
+                listing[path.relative_to(source).as_posix()] = (details.st_size, details.st_mtime_ns)
+        return listing
 
     @staticmethod
     def _parse_version(completed: ProcessReport) -> str:
@@ -298,7 +337,7 @@ class RawbridgeRunner:
         if errors:
             raise RuntimeError(f"rawbridge supervision failed: {errors[0]}")
         if timed_out:
-            tail.append("rawbridge timed out")
+            tail.append(f"rawbridge did not finish within {deadline:g} seconds")
         return ProcessReport(
             124 if timed_out else process.returncode,
             content.decode("utf-8", errors="replace"),

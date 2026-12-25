@@ -37,7 +37,7 @@ class ReaderUpgradeTests(unittest.TestCase):
                 with self.subTest(strategy=strategy):
                     with _spxtacular_reader(path) as reader:
                         self.assertEqual(reader.access_strategy, strategy)
-                    source = SpxtacularSpectrumSource(root, prewarm_catalogs=False)
+                    source = SpxtacularSpectrumSource(root)
                     payload = source.read(path.name, ms_level=2, native_id='controllerType=0 controllerNumber=1 scan=42')
                     self.assertEqual(payload['schema_version'], 2)
                     self.assertEqual(payload['arrays']['mz'], [100.0, 200.0])

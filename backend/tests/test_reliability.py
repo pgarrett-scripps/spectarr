@@ -350,3 +350,66 @@ def test_migration_summarizes_existing_payloads_without_changing_them(tmp_path):
     assert json.loads(summary) == summarize_payload(payload)
     assert json.loads(summary)['qc_summary'] == {'ms2_count': 5, 'chromatogram_preview': {'tic': None}}
     assert updated == old
+
+
+def test_migration_requeues_wrong_indexes_and_refreshes_unfinished_conversions(tmp_path):
+    import json
+    from alembic import command
+    from alembic.config import Config
+    from sqlalchemy import MetaData, create_engine, select
+    from spectarr.api import recipe_fingerprint
+    from spectarr.migrations import migration_root
+    from spectarr.models import ConversionRecipe
+
+    url = f"sqlite:///{tmp_path / 'library.db'}"
+    config = Config()
+    config.set_main_option('script_location', str(migration_root() / 'alembic'))
+    config.set_main_option('sqlalchemy.url', url)
+    command.upgrade(config, '0016')
+    database = create_engine(url)
+    tables = MetaData()
+    tables.reflect(database)
+    now = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    stamps = {'created_at': now, 'updated_at': now}
+    large = {'spectrum_count': 7, 'qc_summary': {'tic': list(range(3000))}}
+    parameters = {'filters': [], 'compression': 'zlib'}
+    with database.begin() as connection:
+        for name, extractor, count, state in (
+            ('raw', 'openmassspec', 5, 'ready'),
+            ('purged', 'openmassspec', 5, 'missing'),
+            ('empty-mgf', 'spectarr-mgf', 0, 'ready'),
+            ('good-mgf', 'spectarr-mgf', 5, 'ready'),
+        ):
+            connection.execute(tables.tables['artifacts'].insert().values(
+                id=name, run_id='run', role='source', state=state, format='raw', original_filename=name,
+                storage_key=name, byte_size=1, sha256='a' * 64, immutable=True,
+                metadata_json={'kept': 1, 'latest_extraction': large}, **stamps))
+            connection.execute(tables.tables['spectrum_catalogs'].insert().values(
+                id=name, artifact_id=name, schema_version=1, status='ready', extractor=extractor,
+                extractor_version='1', source_sha256='a' * 64, spectrum_count=count, **stamps))
+        connection.execute(tables.tables['conversion_recipes'].insert().values(
+            id='recipe', name='mzml', converter='rawbridge', output_format='mzML', parameters=parameters,
+            revision=2, enabled=True, **stamps))
+        for state in ('failed', 'succeeded'):
+            connection.execute(tables.tables['jobs'].insert().values(
+                id=state, kind='convert', state=state, input_artifact_id='raw', recipe_id='recipe', progress=0,
+                attempts=1, max_attempts=3, parameters={
+                    'recipe_fingerprint': 'old', 'recipe_revision': 1, 'compression': 'none',
+                    'recipe_snapshot': {'name': 'mzml', 'converter': 'msconvert', 'converter_version': '3.0'},
+                }, **stamps))
+    command.upgrade(config, 'head')
+    with database.connect() as connection:
+        jobs = {row.id: row for row in connection.execute(select(tables.tables['jobs']))}
+        metadata = connection.execute(select(tables.tables['artifacts'].c.metadata_json)).scalars().all()
+    database.dispose()
+    queued = [job for job in jobs.values() if job.kind == 'extract_metadata']
+    assert {job.input_artifact_id for job in queued} == {'raw', 'empty-mgf'}
+    assert all(job.state == 'queued' and job.parameters['schema_version'] == '1.0' for job in queued)
+    assert metadata == [{'kept': 1, 'latest_extraction': {'spectrum_count': 7, 'qc_summary': {'tic': None}}}] * 4
+    refreshed = jobs['failed'].parameters
+    recipe = ConversionRecipe(converter='rawbridge', converter_version=None, output_format='mzML', parameters=parameters)
+    assert refreshed['recipe_fingerprint'] == recipe_fingerprint('a' * 64, recipe, {'compression': 'none'})
+    assert refreshed['recipe_snapshot']['converter'] == 'rawbridge'
+    assert refreshed['recipe_snapshot']['converter_version'] is None
+    assert refreshed['recipe_revision'] == 2
+    assert json.dumps(jobs['succeeded'].parameters).count('msconvert') == 1

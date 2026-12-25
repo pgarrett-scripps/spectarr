@@ -37,27 +37,17 @@ SPECTARR_CATALOG_BATCH_SIZE=500
 
 The API and extractor must mount the same storage directory at the configured local storage root. Artifact `relative_path` values are resolved beneath that root and path escapes are rejected. During extraction, normalized spectrum metadata is posted in batches of up to 1,000 rows. A catalog becomes queryable only after its submitted row count is verified and the API activates it in the same transaction that removes the previous catalog.
 
-## OpenMassSpec provider
+## Vendor files
 
-The worker detects OpenMassSpec at runtime. Container builds include it by default, and built-in parsers remain the fallback for supported open formats.
+Vendor files, such as Thermo RAW and Bruker `.d`, are read with the Python package of [rawbridge](https://github.com/pgarrett-scripps/rawbridge), the same open-source reader that Spectarr converts with. The image builds it from the commit in `DEPENDENCIES.env`, and it needs no vendor libraries. mzML, mzXML, MGF, and MS2 use the built-in parsers.
 
-```bash
-python -m pip install -e 'services/extractor[openmassspec]'
-```
-
-For a smaller container without the vendor reader wheels, build with `SPECTARR_INSTALL_OPENMASSSPEC=false`.
-
-When available, OpenMassSpec can also expose vendor RAW metadata through its unified streaming iterator. A missing or failed optional provider does not prevent mzML, mzXML, MGF, or MS2 extraction.
-
-See the [OpenMassSpec Python quickstart](https://sigilweaver.app/openmassspec/docs/quickstart-python/) for supported readers and installation extras.
+Outside the image, build the package from a rawbridge checkout with `maturin build --release` in its `python` directory. Without it, vendor files fail with a clear message and open formats still work.
 
 ## Interactive spectrum reader
 
-The same image provides `spectarr-spectrum-server`, a private HTTP process used by the browser GUI. It reads individual spectra with Spxtacular and returns the versioned `spxtacular.spectrum` JSON transport. Supported inputs include Thermo RAW, Bruker `.d`, mzML, MGF, MS2, and MSP according to the installed Spxtacular reader extras.
+The same image provides `spectarr-spectrum-server`, a private HTTP process used by the browser GUI. It returns the versioned `spxtacular.spectrum` JSON transport. rawbridge reads vendor files, and Spxtacular reads the open formats.
 
-mzML access requests Spxtacular's automatic disk-backed strategy. Self-indexed gzip is used
-directly, current extraction or rapidgzip caches are reused, and ordinary gzip falls back to the
-mzMLPy extraction cache.
+The server keeps the four most recently used files open, so only the first spectrum of a file waits for it to open. Self-indexed gzip is read directly. Other gzip files are unpacked once into `SPECTARR_SCRATCH_ROOT/spectra`. That directory holds up to `SPECTARR_SPECTRUM_CACHE_GB` gigabytes (20 by default), and the oldest files are removed first.
 
 The development Compose build installs mzMLPy and Spxtacular from their published main
 branches. Override `SPECTARR_MZMLPY_BUILD_CONTEXT` or
@@ -67,6 +57,6 @@ branches. Override `SPECTARR_MZMLPY_BUILD_CONTEXT` or
 spectarr-spectrum-server --host 0.0.0.0 --port 8002
 ```
 
-The service requires `SPECTARR_WORKER_TOKEN` on every spectrum request and resolves only storage-relative paths beneath `SPECTARR_LOCAL_STORAGE_ROOT`. Compose mounts that directory read-only. The image includes the .NET 10 runtime and configures Python.NET for Thermo RawFileReader support. Unsupported vendor RAW formats should be converted to mzML for visualization.
+The service requires `SPECTARR_WORKER_TOKEN` on every spectrum request and resolves only storage-relative paths beneath `SPECTARR_LOCAL_STORAGE_ROOT`. Compose mounts that directory read-only.
 
 Spectrum selection supports a zero-based position within MS1 or MS2, a scan number, a persistent catalog row ID, or a native ID. Native IDs use keyed random access when the reader provides it. SQLite stores the primary spectrum metadata catalog and supports indexed filtering with opaque keyset cursors. The reader's bounded in-memory catalog remains a compatibility path for artifacts that predate persistent catalog extraction. Neither path adds a companion file to the managed library.
