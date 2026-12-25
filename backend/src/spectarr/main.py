@@ -23,6 +23,7 @@ from .auth import ensure_local_user, require_request_access
 from .config import get_settings
 from .database import SessionLocal
 from .migrations import run_migrations
+from .spectrum_catalogs import queue_missing_indexes
 from .processing import ensure_builtin_profiles
 from .platform_api import auth_router, platform_router
 from .storage import LocalArtifactStorage
@@ -57,6 +58,8 @@ async def lifespan(_app: FastAPI):
             from .external_api import reset_restored_inventory
 
             reset_restored_inventory(session)
+        else:
+            queue_missing_indexes(session)
         ensure_builtin_profiles(session)
         if settings.effective_auth_mode == "local":
             ensure_local_user(session, settings)

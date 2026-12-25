@@ -20,9 +20,23 @@ def create_backup(database: Path, output) -> None:
     with tempfile.NamedTemporaryFile(suffix=".sqlite3") as temporary:
         with closing(sqlite3.connect(database)) as source, closing(sqlite3.connect(temporary.name)) as destination:
             source.backup(destination)
+            omit_spectrum_indexes(destination)
         verify_database(Path(temporary.name))
         temporary.seek(0)
         shutil.copyfileobj(temporary, output)
+
+
+def omit_spectrum_indexes(connection: sqlite3.Connection) -> None:
+    """Leave out what Spectarr can rebuild from the files. It queues that work when it starts after a restore."""
+    if not connection.execute("SELECT 1 FROM sqlite_master WHERE name = 'spectrum_index_blocks'").fetchone():
+        return
+    with connection:
+        connection.execute(
+            "UPDATE spectrum_catalogs SET status = 'missing' "
+            "WHERE status = 'ready' AND id IN (SELECT catalog_id FROM spectrum_index_blocks)"
+        )
+        connection.execute("DELETE FROM spectrum_index_blocks")
+    connection.execute("VACUUM")
 
 
 def verify_database(database: Path) -> None:

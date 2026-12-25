@@ -39,6 +39,8 @@ Each snapshot coordinates SQLite capture with the storage maintenance lock. Read
 
 These are full, uncompressed snapshots. Each consumes space for another archive of the data. Restore rehearsals temporarily need an additional extracted copy. A free-space preflight includes a reserve, and write failures leave previous verified backups intact. The reserve defaults to 256 MiB and can be changed with `SPECTARR_BACKUP_MIN_FREE_BYTES`.
 
+Snapshots leave out the scan lists that the spectrum viewer searches, because Spectarr can rebuild them from the files. After a restore, Spectarr queues a metadata job for each affected file when it starts normally. Until that job finishes, the viewer reports that the file needs an index.
+
 Snapshots are created inside a private temporary folder. Spectarr verifies SQLite integrity, foreign keys, required artifacts, sizes, and checksums before publishing a completed snapshot. It also checks every vendor-directory member. Each installation uses its own `spectarr-INSTANCE_ID` folder at the destination.
 
 Retention removes only recognized snapshots belonging to that installation, after a new backup and any due restore check succeed. A failed or interrupted restore check forces another check before retention can resume, even when the previous successful check was recent. It preserves the newly verified snapshot even if the system clock moves backwards. Unrelated folders and incomplete records are not pruned. An interrupted operation is reported after restart, and its recorded temporary copy is cleaned up before subsequent work. Failed cleanup remains recorded so the next maintenance attempt can retry it.

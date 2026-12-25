@@ -5,7 +5,18 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any
 
-from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Index, JSON, String, Text, UniqueConstraint
+from sqlalchemy import (
+    Boolean,
+    DateTime,
+    Float,
+    ForeignKey,
+    Index,
+    JSON,
+    LargeBinary,
+    String,
+    Text,
+    UniqueConstraint,
+)
 from sqlalchemy.orm import Mapped, mapped_column, relationship, validates
 
 from .database import Base
@@ -521,51 +532,27 @@ class SpectrumCatalog(TimestampMixin, Base):
     error: Mapped[str | None] = mapped_column(Text)
 
     artifact: Mapped[Artifact] = relationship(back_populates="spectrum_catalogs")
-    entries: Mapped[list[SpectrumCatalogEntry]] = relationship(
+    blocks: Mapped[list[SpectrumIndexBlock]] = relationship(
         back_populates="catalog", cascade="all, delete-orphan"
     )
 
 
-class SpectrumCatalogEntry(Base):
-    __tablename__ = "spectrum_catalog_entries"
-    __table_args__ = (
-        UniqueConstraint("catalog_id", "ordinal", name="uq_spectrum_catalog_ordinal"),
-        Index("ix_spectrum_entry_level_rt", "catalog_id", "ms_level", "retention_time_seconds", "ordinal"),
-        Index("ix_spectrum_entry_scan", "catalog_id", "scan_number", "ordinal"),
-        Index("ix_spectrum_entry_native", "catalog_id", "native_id"),
-        Index("ix_spectrum_entry_precursor", "catalog_id", "ms_level", "precursor_mz", "ordinal"),
-        Index("ix_spectrum_entry_charge_precursor", "catalog_id", "precursor_charge", "precursor_mz", "ordinal"),
-    )
+class SpectrumIndexBlock(Base):
+    """Compressed scan list. A catalog has several blocks while it is built and one when it is ready.
 
-    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    A ready catalog without blocks lists the same scans as its parent file and uses that file's index.
+    """
+
+    __tablename__ = "spectrum_index_blocks"
+
     catalog_id: Mapped[str] = mapped_column(
-        ForeignKey("spectrum_catalogs.id", ondelete="CASCADE"), index=True
+        ForeignKey("spectrum_catalogs.id", ondelete="CASCADE"), primary_key=True
     )
-    ordinal: Mapped[int] = mapped_column(nullable=False)
-    ms_level_index: Mapped[int] = mapped_column(nullable=False)
-    native_id: Mapped[str | None] = mapped_column(String(2048))
-    scan_number: Mapped[int | None] = mapped_column()
-    ms_level: Mapped[int] = mapped_column(nullable=False)
-    retention_time_seconds: Mapped[float | None] = mapped_column(Float)
-    precursor_mz: Mapped[float | None] = mapped_column(Float)
-    precursor_charge: Mapped[int | None] = mapped_column()
-    neutral_mass: Mapped[float | None] = mapped_column(Float)
-    isolation_lower_mz: Mapped[float | None] = mapped_column(Float)
-    isolation_upper_mz: Mapped[float | None] = mapped_column(Float)
-    peak_count: Mapped[int | None] = mapped_column()
-    total_ion_current: Mapped[float | None] = mapped_column(Float)
-    base_peak_mz: Mapped[float | None] = mapped_column(Float)
-    base_peak_intensity: Mapped[float | None] = mapped_column(Float)
-    mz_min: Mapped[float | None] = mapped_column(Float)
-    mz_max: Mapped[float | None] = mapped_column(Float)
-    polarity: Mapped[str | None] = mapped_column(String(32))
-    representation: Mapped[str | None] = mapped_column(String(32))
-    collision_energy: Mapped[float | None] = mapped_column(Float)
-    activation_type: Mapped[str | None] = mapped_column(String(100))
-    ion_mobility: Mapped[float | None] = mapped_column(Float)
-    ion_mobility_unit: Mapped[str | None] = mapped_column(String(100))
+    first_ordinal: Mapped[int] = mapped_column(primary_key=True)
+    last_ordinal: Mapped[int] = mapped_column(nullable=False)
+    data: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
 
-    catalog: Mapped[SpectrumCatalog] = relationship(back_populates="entries")
+    catalog: Mapped[SpectrumCatalog] = relationship(back_populates="blocks")
 
 
 class EventOutbox(Base):

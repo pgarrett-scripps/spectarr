@@ -1,25 +1,20 @@
-# Spectarr 0.6.0
+# Spectarr 0.6.1
 
-Spectarr 0.6.0 is a redesign of the whole dashboard.
+Spectarr 0.6.1 makes the database and its backups much smaller.
 
-- **One purpose per page.** Explanations moved out of the interface into the documentation.
-- **Spectrum viewer:** the scan list sits beside the spectrum with the chromatogram on top. Click a time to jump there, drag to zoom, and use the arrow keys to step through scans. The plot stays in place while the next scan loads.
-- **Storage** shows how full the disk is, what Spectarr uses, and which projects use it.
-- **Jobs** replaces Processing and Activity. Search jobs, retry everything that failed, or cancel everything that is queued.
-- **Settings** now holds API access and webhooks. Agents are called Instruments.
-- **Indexing on slow storage:** jobs no longer fail with "timed out" or "Extraction lease was lost", and replacing an old spectrum index no longer blocks other changes.
-- **Server errors** appear in the container log again. Startup used to silence them.
-- **Windows and NAS shares:** storage maintenance waits while a file is in use, instead of reporting a permission error.
+- **Database:** each file's scan list is now one compressed block instead of one row per scan. A test library with 20.7 million scans shrank from 15.7 GB to 0.43 GB. Searching the largest file in it, with 117,000 scans, takes about 0.15 seconds the first time.
+- **Converted copies** no longer store a second scan list when they list the same scans as their source file. The scan list of such a copy shows the source file's peak counts and m/z ranges.
+- **Backups** leave out the scan lists. After a restore, Spectarr rebuilds them from the files in the background.
 
 ## Upgrading
 
-Back up and verify the installation before updating. The `compose.yaml` settings are the same as in 0.5.2. Old dashboard links redirect to the new pages.
+Back up and verify the installation before updating. The `compose.yaml` settings are the same as in 0.6.0.
 
-After updating, open **Jobs** and choose **Failed**, then **Retry all failed**, if any indexing job failed before.
+The first start converts the existing scan lists and shrinks the database file. Spectarr is unavailable while this runs: 16 minutes for the 15.7 GB test database on an SSD, longer on slower disks. The container can report `unhealthy` during that time. Leave it running. If it is interrupted, it starts again at the next start. Files are not indexed again.
 
-To return to 0.5.2, set `SPECTARR_VERSION=0.5.2` and recreate the container. When updating from 0.5.1 or earlier, also follow the [0.5.2 release notes](https://github.com/pgarrett-scripps/spectarr/releases/tag/v0.5.2).
+To return to 0.6.0, restore the backup made before the update.
 
-**API clients:** `GET /api/v1/storage`, `/overview`, and `/jobs` return additional fields. Existing fields are unchanged.
+**API clients:** the `id` of a spectrum from `POST /api/v1/artifacts/{artifact_id}/spectra/query` is now its position in the file. Ids and cursors saved from earlier versions no longer work.
 
 ## Operational limits
 

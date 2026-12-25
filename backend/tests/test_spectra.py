@@ -9,7 +9,7 @@ from sqlalchemy import select
 from spectarr.api import get_spectrum_reader
 from spectarr.database import SessionLocal
 from spectarr.main import app
-from spectarr.models import SpectrumCatalog, SpectrumCatalogEntry
+from spectarr.models import SpectrumCatalog, SpectrumIndexBlock
 from spectarr.spectrum_reader import SpectrumReaderClient, SpectrumReaderError
 
 pytestmark = pytest.mark.anyio
@@ -236,10 +236,9 @@ async def test_persistent_catalog_filters_pages_and_reads_selected_row(
     assert selected.json()["metadata"]["native_id"] == "scan=11"
 
 
-async def test_new_catalog_replaces_the_old_one_in_small_batches(
-    client: AsyncClient, hierarchy: dict[str, str], monkeypatch
+async def test_new_catalog_replaces_the_old_one(
+    client: AsyncClient, hierarchy: dict[str, str]
 ) -> None:
-    monkeypatch.setattr("spectarr.api.SPECTRUM_DELETE_BATCH", 2)
     artifact = await upload_mgf(client, hierarchy["run_id"])
     base = f"/api/v1/artifacts/{artifact['id']}/spectrum-catalogs"
     for version in ("1", "2"):
@@ -255,7 +254,7 @@ async def test_new_catalog_replaces_the_old_one_in_small_batches(
     assert (active.json()["id"], active.json()["status"]) == (catalog_id, "ready")
     with SessionLocal() as session:
         assert session.scalars(select(SpectrumCatalog.id)).all() == [catalog_id]
-        assert set(session.scalars(select(SpectrumCatalogEntry.catalog_id))) == {catalog_id}
+        assert session.scalars(select(SpectrumIndexBlock.catalog_id)).all() == [catalog_id]
 
 
 async def test_persistent_catalog_rejects_invalid_completion_count(
