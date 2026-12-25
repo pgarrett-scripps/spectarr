@@ -2,7 +2,7 @@
 
 All notable changes to Spectarr will be documented in this file. Releases follow Semantic Versioning.
 
-## Unreleased
+## 0.5.2 - 2026-12-24
 
 - Fix wrong MS levels in vendor files. [rawbridge](https://github.com/pgarrett-scripps/rawbridge) replaces OpenMassSpec for indexing and viewing them. Run summaries built from the old indexes can be wrong too.
 - Fix empty indexes for gzip-compressed MGF files.
