@@ -2,7 +2,7 @@
 
 All notable changes to Spectarr will be documented in this file. Releases follow Semantic Versioning.
 
-## Unreleased
+## 0.5.2 - 2026-12-24
 
 - Fix wrong MS levels in vendor files. [rawbridge](https://github.com/pgarrett-scripps/rawbridge) replaces OpenMassSpec for indexing and viewing them. Run summaries built from the old indexes can be wrong too.
 - Fix empty indexes for gzip-compressed MGF files.
@@ -16,6 +16,7 @@ All notable changes to Spectarr will be documented in this file. Releases follow
 - Shorten very large conversion reports instead of failing the upload.
 - Convert gzip-compressed MGF files, which rawbridge cannot open directly.
 - Delete the partial output of a failed conversion. The job keeps the error message.
+- Accept any password that is not empty. The 12-character minimum is gone, and a new password may match the old one.
 - Remove the `openmassspec` extra and the `SPECTARR_INSTALL_OPENMASSSPEC` build option.
 
 ## 0.5.1 - 2026-12-24

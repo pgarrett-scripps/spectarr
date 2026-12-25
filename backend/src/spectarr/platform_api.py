@@ -234,8 +234,6 @@ def change_password(
     user = fetch_or_404(session, User, principal.user_id)
     if not verify_password(payload.current_password, user.password_hash):
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Current password is incorrect")
-    if verify_password(payload.new_password, user.password_hash):
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "New password must be different")
     user.password_hash = hash_password(payload.new_password)
     current_digest = None
     if authorization and authorization.lower().startswith("bearer "):

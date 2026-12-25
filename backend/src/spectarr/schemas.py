@@ -394,7 +394,7 @@ class HealthRead(BaseModel):
 
 class BootstrapRequest(BaseModel):
     username: str = Field(min_length=3, max_length=255)
-    password: str = Field(min_length=12, max_length=1024)
+    password: str = Field(min_length=1, max_length=1024)
 
 
 class LoginRequest(BaseModel):
@@ -418,12 +418,12 @@ class UserUpdate(BaseModel):
     display_name: str | None = Field(default=None, max_length=255)
     role: UserRole | None = None
     active: bool | None = None
-    password: str | None = Field(default=None, min_length=12, max_length=1024)
+    password: str | None = Field(default=None, min_length=1, max_length=1024)
 
 
 class PasswordChange(BaseModel):
     current_password: str = Field(min_length=1, max_length=1024)
-    new_password: str = Field(min_length=12, max_length=1024)
+    new_password: str = Field(min_length=1, max_length=1024)
 
 
 class UserRead(ApiModel):
