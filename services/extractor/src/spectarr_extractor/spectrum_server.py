@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from .spectra import SpectrumAccessError, SpxtacularSpectrumSource
+from .unpacked import UnpackedFiles
 
 
 class SpectrumHttpServer(ThreadingHTTPServer):
@@ -139,6 +140,7 @@ def process_spectrum_request(
         index=_optional_integer(payload, "index"),
         scan_number=_optional_integer(payload, "scan_number"),
         native_id=_optional_string(payload, "native_id"),
+        source_format=_optional_string(payload, "source_format"),
     )
 
 
@@ -160,14 +162,19 @@ def process_catalog_request(
         scan_number=_optional_integer(payload, "scan_number"),
         native_id=_optional_string(payload, "native_id"),
         precursor_mz=_optional_float(payload, "precursor_mz"),
+        source_format=_optional_string(payload, "source_format"),
     )
 
 
 def create_server(
-    host: str, port: int, storage_root: Path, worker_token: str
+    host: str,
+    port: int,
+    storage_root: Path,
+    worker_token: str,
+    unpacked: UnpackedFiles | None = None,
 ) -> SpectrumHttpServer:
     server = SpectrumHttpServer((host, port), SpectrumRequestHandler)
-    server.source = SpxtacularSpectrumSource(storage_root)
+    server.source = SpxtacularSpectrumSource(storage_root, unpacked=unpacked)
     server.worker_token = worker_token
     return server
 
@@ -191,6 +198,10 @@ def main() -> int:
         args.port,
         Path(os.getenv("SPECTARR_LOCAL_STORAGE_ROOT", "/data/storage")),
         token,
+        UnpackedFiles(
+            Path(os.getenv("SPECTARR_SCRATCH_ROOT", "/var/lib/spectarr/scratch")) / "spectra",
+            int(float(os.getenv("SPECTARR_SPECTRUM_CACHE_GB", "20")) * 1024**3),
+        ),
     )
     try:
         server.serve_forever()

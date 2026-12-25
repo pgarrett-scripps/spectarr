@@ -6,6 +6,7 @@ import secrets
 import shutil
 import base64
 import binascii
+from collections import Counter
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Annotated, TypeVar
@@ -17,7 +18,7 @@ from fastapi.responses import Response, StreamingResponse
 from pydantic import ValidationError
 from sqlalchemy import and_, delete, func, or_, select, text, update
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session, joinedload, selectinload
+from sqlalchemy.orm import Session, joinedload, selectinload, undefer
 
 from . import __version__
 from .artifact_access import ArtifactAccessRead, artifact_access_view
@@ -276,14 +277,13 @@ def get_project_library(project_id: str, session: SessionDep, storage: StorageDe
     project = fetch_or_404(session, Project, project_id)
     materializer = LibraryMaterializer(storage)
     project_directory = materializer.project_directory(project)
-    artifacts = [
-        artifact
-        for experiment in project.experiments
-        for run in experiment.runs
-        for artifact in run.artifacts
-        if artifact.library_path
-    ]
-    formats = sorted({materializer.format_directory(artifact) for artifact in artifacts})
+    artifacts = session.scalars(
+        select(Artifact)
+        .join(Run, Run.id == Artifact.run_id)
+        .join(Experiment, Experiment.id == Run.experiment_id)
+        .where(Experiment.project_id == project.id, Artifact.library_path.is_not(None), Artifact.library_path != "")
+    )
+    formats = Counter(materializer.format_directory(artifact) for artifact in artifacts)
     return {
         "project_id": project.id,
         "root": str(storage.resolve_library(project_directory.as_posix())),
@@ -293,11 +293,9 @@ def get_project_library(project_id: str, session: SessionDep, storage: StorageDe
             format_name: {
                 "path": str(storage.resolve_library((project_directory / format_name).as_posix())),
                 "relative_path": (project_directory / format_name).as_posix(),
-                "artifact_count": sum(
-                    1 for artifact in artifacts if materializer.format_directory(artifact) == format_name
-                ),
+                "artifact_count": count,
             }
-            for format_name in formats
+            for format_name, count in sorted(formats.items())
         },
     }
 
@@ -1019,7 +1017,12 @@ def cancel_batch(batch_id: str, request: Request, session: SessionDep) -> dict:
 @router.get("/runs/{run_id}/artifacts", response_model=list[ArtifactRead], tags=["artifacts"])
 def list_run_artifacts(run_id: str, session: SessionDep) -> list[Artifact]:
     fetch_or_404(session, Run, run_id)
-    return list(session.scalars(select(Artifact).where(Artifact.run_id == run_id).order_by(Artifact.created_at)))
+    return list(session.scalars(
+        select(Artifact)
+        .options(undefer(Artifact.metadata_json))
+        .where(Artifact.run_id == run_id)
+        .order_by(Artifact.created_at)
+    ))
 
 
 @router.get("/artifacts", response_model=list[ArtifactRead], tags=["artifacts"])
@@ -1033,7 +1036,12 @@ def list_artifacts(
     offset: int = 0,
     limit: int = Query(100, ge=1, le=500),
 ) -> list[Artifact]:
-    query = select(Artifact).where(visibility(request.state.principal, Artifact)).order_by(Artifact.updated_at, Artifact.id, Artifact.id)
+    query = (
+        select(Artifact)
+        .options(undefer(Artifact.metadata_json))
+        .where(visibility(request.state.principal, Artifact))
+        .order_by(Artifact.updated_at, Artifact.id)
+    )
     if run_id:
         query = query.where(Artifact.run_id == run_id)
     if role:
@@ -1514,6 +1522,7 @@ async def browse_artifact_spectra(
         "scan_number": scan_number,
         "native_id": native_id,
         "precursor_mz": precursor_mz,
+        "source_format": artifact.format,
     }
     try:
         return await spectrum_reader.catalog(payload)
@@ -1564,6 +1573,7 @@ async def get_artifact_spectrum(
         "index": index,
         "scan_number": scan_number,
         "native_id": native_id,
+        "source_format": artifact.format,
     }
     try:
         return await spectrum_reader.read(payload)

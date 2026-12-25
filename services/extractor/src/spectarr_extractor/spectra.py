@@ -1,15 +1,21 @@
-"""Format-neutral spectrum access backed by Spxtacular readers."""
+"""Format-neutral access to single spectra of an acquisition."""
 
 from __future__ import annotations
 
 import math
 from collections import OrderedDict
 from collections.abc import Callable, Iterator, Mapping
-from dataclasses import asdict, dataclass, is_dataclass
+from contextlib import contextmanager
+from dataclasses import asdict, dataclass, field, is_dataclass
 from enum import Enum
 from pathlib import Path
-from threading import RLock, Thread
+from threading import Lock, RLock
 from typing import Any, Protocol, Self
+
+from .mgf_spectra import MgfReader
+from .providers.base import ProviderUnavailable, normalized_format
+from .unpacked import UnpackedFiles, is_gzip
+from .vendor_spectra import VENDOR_FORMATS, VendorSpectrumReader
 
 
 class SpectrumAccessError(RuntimeError):
@@ -46,6 +52,21 @@ class ReaderLike(Protocol):
 
 
 ReaderFactory = Callable[[Path], ReaderLike]
+SourceKey = tuple[Path, int, int]
+
+
+@dataclass(slots=True)
+class _OpenReader:
+    """A reader kept open between requests. Its lock covers opening and reading."""
+
+    lock: Lock = field(default_factory=Lock)
+    reader: ReaderLike | None = None
+    users: int = 0
+
+    def close(self) -> None:
+        reader, self.reader = self.reader, None
+        if reader is not None:
+            reader.__exit__(None, None, None)
 
 
 @dataclass(frozen=True, slots=True)
@@ -67,7 +88,10 @@ class SpectrumSummary:
 
 
 class SpxtacularSpectrumSource:
-    """Read one spectrum from any source supported by Spxtacular."""
+    """Read one spectrum from any supported source.
+
+    Vendor files are read by rawbridge, MGF by a small index, the rest by Spxtacular.
+    """
 
     def __init__(
         self,
@@ -75,16 +99,20 @@ class SpxtacularSpectrumSource:
         reader_factory: ReaderFactory | None = None,
         *,
         maximum_cached_catalogs: int = 8,
-        prewarm_catalogs: bool = True,
+        maximum_open_readers: int = 4,
+        unpacked: UnpackedFiles | None = None,
     ) -> None:
         self.storage_root = storage_root.resolve()
-        self.reader_factory = reader_factory or _spxtacular_reader
+        self.reader_factory = reader_factory
         self.maximum_cached_catalogs = maximum_cached_catalogs
-        self.prewarm_catalogs = prewarm_catalogs
+        self.maximum_open_readers = maximum_open_readers
+        self.unpacked = unpacked
+        self._readers: OrderedDict[SourceKey, _OpenReader] = OrderedDict()
+        self._readers_lock = Lock()
+        self._unpack_lock = Lock()
         self._catalogs: OrderedDict[
             tuple[Path, int, int, int], tuple[SpectrumSummary, ...]
         ] = OrderedDict()
-        self._catalog_warmups: set[tuple[Path, int, int, int]] = set()
         self._catalog_lock = RLock()
 
     def read(
@@ -95,24 +123,25 @@ class SpxtacularSpectrumSource:
         index: int | None = None,
         scan_number: int | None = None,
         native_id: str | None = None,
+        source_format: str | None = None,
     ) -> dict[str, Any]:
         source = self._resolve(relative_path)
         _validate_selection(ms_level, index, scan_number, native_id)
         try:
-            with self.reader_factory(source) as reader:
+            with self._shared_reader(source, source_format) as reader:
                 spectra = reader.ms1 if ms_level == 1 else reader.ms2
                 spectrum = _select_spectrum(
                     spectra, ms_level, index, scan_number, native_id
                 )
         except SpectrumAccessError:
             raise
-        except ImportError as error:
+        except (ImportError, ProviderUnavailable) as error:
             raise SpectrumAccessError(503, str(error)) from error
         except (FileNotFoundError, IndexError, KeyError) as error:
             raise SpectrumAccessError(404, str(error)) from error
         except (OSError, RuntimeError, ValueError) as error:
             raise SpectrumAccessError(
-                422, f"Spxtacular could not read {source.name}: {error}"
+                422, f"Could not read {source.name}: {error}"
             ) from error
         payload = _spectrum_payload(spectrum)
         if (
@@ -122,9 +151,52 @@ class SpxtacularSpectrumSource:
             raise SpectrumAccessError(
                 502, "Spxtacular returned an unsupported spectrum transport payload"
             )
-        if self.prewarm_catalogs:
-            self._start_catalog_warmup(source, ms_level)
         return payload
+
+    @contextmanager
+    def _shared_reader(
+        self, source: Path, source_format: str | None
+    ) -> Iterator[ReaderLike]:
+        """Reuse an open reader, because opening a large file is the slow part."""
+        key = self._catalog_key(source, 0)[:3]
+        with self._readers_lock:
+            entry = self._readers.setdefault(key, _OpenReader())
+            self._readers.move_to_end(key)
+            entry.users += 1
+        try:
+            with entry.lock:
+                if entry.reader is None:
+                    entry.reader = self._open_reader(source, source_format).__enter__()
+                try:
+                    yield entry.reader
+                except (SpectrumAccessError, IndexError, KeyError):
+                    raise
+                except Exception:
+                    entry.close()
+                    raise
+        finally:
+            with self._readers_lock:
+                entry.users -= 1
+                idle = [
+                    cached for cached, value in self._readers.items() if value.users == 0
+                ]
+                for cached in idle[: max(0, len(self._readers) - self.maximum_open_readers)]:
+                    self._readers.pop(cached).close()
+
+    def _open_reader(self, source: Path, source_format: str | None) -> ReaderLike:
+        if self.reader_factory is not None:
+            return self.reader_factory(source)
+        kind = normalized_format(source, source_format)
+        if source.is_dir() or kind.lower() in VENDOR_FORMATS:
+            return VendorSpectrumReader(source)
+        if is_gzip(source) and not _has_embedded_index(source):
+            with self._unpack_lock:
+                if self.unpacked is None:
+                    self.unpacked = UnpackedFiles()
+                source = self.unpacked.path(source, f".{kind}")
+        if kind == "MGF":
+            return MgfReader(source)
+        return _spxtacular_reader(source)
 
     def browse(
         self,
@@ -137,6 +209,7 @@ class SpxtacularSpectrumSource:
         scan_number: int | None = None,
         native_id: str | None = None,
         precursor_mz: float | None = None,
+        source_format: str | None = None,
     ) -> dict[str, Any]:
         """Return a filtered page of lightweight spectrum descriptors."""
         source = self._resolve(relative_path)
@@ -149,7 +222,7 @@ class SpxtacularSpectrumSource:
             native_id,
             precursor_mz,
         )
-        catalog = self._catalog(source, ms_level)
+        catalog = self._catalog(source, ms_level, source_format)
         items, page_offset, match_index = _catalog_page(
             catalog,
             offset=offset,
@@ -169,7 +242,9 @@ class SpxtacularSpectrumSource:
             "items": [item.to_dict() for item in items],
         }
 
-    def _catalog(self, source: Path, ms_level: int) -> tuple[SpectrumSummary, ...]:
+    def _catalog(
+        self, source: Path, ms_level: int, source_format: str | None = None
+    ) -> tuple[SpectrumSummary, ...]:
         key = self._catalog_key(source, ms_level)
         with self._catalog_lock:
             cached = self._catalogs.get(key)
@@ -177,19 +252,19 @@ class SpxtacularSpectrumSource:
                 self._catalogs.move_to_end(key)
                 return cached
             try:
-                with self.reader_factory(source) as reader:
+                with self._open_reader(source, source_format) as reader:
                     spectra = reader.ms1 if ms_level == 1 else reader.ms2
                     catalog = tuple(
                         _spectrum_summary(spectrum, index, ms_level)
                         for index, spectrum in enumerate(spectra)
                     )
-            except ImportError as error:
+            except (ImportError, ProviderUnavailable) as error:
                 raise SpectrumAccessError(503, str(error)) from error
             except (FileNotFoundError, IndexError, KeyError) as error:
                 raise SpectrumAccessError(404, str(error)) from error
             except (OSError, RuntimeError, ValueError) as error:
                 raise SpectrumAccessError(
-                    422, f"Spxtacular could not catalog {source.name}: {error}"
+                    422, f"Could not catalog {source.name}: {error}"
                 ) from error
             stale_keys = [
                 cached_key
@@ -210,35 +285,6 @@ class SpxtacularSpectrumSource:
         except OSError as error:
             raise SpectrumAccessError(404, "Spectrum source does not exist") from error
         return (source, stat.st_mtime_ns, stat.st_size, ms_level)
-
-    def _start_catalog_warmup(self, source: Path, ms_level: int) -> None:
-        try:
-            key = self._catalog_key(source, ms_level)
-        except SpectrumAccessError:
-            return
-        if not self._catalog_lock.acquire(blocking=False):
-            return
-        try:
-            if key in self._catalogs or key in self._catalog_warmups:
-                return
-            self._catalog_warmups.add(key)
-        finally:
-            self._catalog_lock.release()
-
-        def warm() -> None:
-            try:
-                self._catalog(source, ms_level)
-            except SpectrumAccessError:
-                pass
-            finally:
-                with self._catalog_lock:
-                    self._catalog_warmups.discard(key)
-
-        Thread(
-            target=warm,
-            name=f"spectrum-catalog-{source.name}-ms{ms_level}",
-            daemon=True,
-        ).start()
 
     def _resolve(self, relative_path: str) -> Path:
         if not relative_path or Path(relative_path).is_absolute():
@@ -265,13 +311,13 @@ class SpxtacularSpectrumSource:
         return source
 
 
-def _spxtacular_reader(path: Path) -> ReaderLike:
-    if (path.is_dir() and (path / "analysis.tdf").is_file()) or (path.is_file() and path.suffix.lower() == ".raw"):
-        from .providers.openmassspec import OpenMassSpecProvider
-        from .vendor_spectra import VendorSpectrumReader
+def _has_embedded_index(path: Path) -> bool:
+    from mzmlpy.embedded_indexed_gzip import is_embedded_indexed_gzip
 
-        if OpenMassSpecProvider().is_available():
-            return VendorSpectrumReader(path)
+    return is_embedded_indexed_gzip(path)
+
+
+def _spxtacular_reader(path: Path) -> ReaderLike:
     try:
         from spxtacular import Reader
     except ImportError as error:
@@ -449,6 +495,8 @@ def _select_spectrum(
             raise SpectrumAccessError(
                 404, f"No matching MS{ms_level} spectrum was found for {native_id!r}"
             )
+    if index is not None and getattr(spectra, "positional", False):
+        return spectra[index]
     for position, spectrum in enumerate(spectra):
         if index is not None and position == index:
             return spectrum

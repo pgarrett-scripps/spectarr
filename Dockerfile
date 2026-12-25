@@ -19,9 +19,20 @@ WORKDIR /build/rawbridge
 COPY --from=rawbridge_source /Cargo.toml /Cargo.lock /LICENSE /NOTICE ./
 COPY --from=rawbridge_source /crates ./crates
 RUN cargo build --release --locked -p rawbridge-cli --features pwiz-zlib-bytes
+# The Python package reads vendor files for the spectrum index and the viewer.
+COPY --from=rawbridge_source /scripts ./scripts
+COPY --from=rawbridge_source /python ./python
+RUN apt-get update \
+    && apt-get install --yes --no-install-recommends python3 python3-venv \
+    && rm -rf /var/lib/apt/lists/* \
+    && python3 -m venv /opt/maturin \
+    && /opt/maturin/bin/pip install --no-cache-dir maturin==1.17.0
+RUN python3 python/scripts/licences.py \
+    && cd python \
+    && /opt/maturin/bin/maturin build --release --compatibility linux --out /wheels
 # The binary statically links these crates, so their notices ship with it.
 RUN mkdir -p /licenses/rawbridge /licenses/dependencies \
-    && find . -path ./target -prune -o -type f \( -iname 'LICENSE*' -o -iname 'NOTICE*' -o -iname 'ATTRIBUTION*' \) -print0 \
+    && find . \( -path ./target -o -path ./python/target \) -prune -o -type f \( -iname 'LICENSE*' -o -iname 'NOTICE*' -o -iname 'ATTRIBUTION*' \) -print0 \
       | xargs -0 cp --parents --target-directory=/licenses/rawbridge \
     && cd "$CARGO_HOME"/registry/src/*/ \
     && find . -maxdepth 2 -type f \( -iname 'LICENSE*' -o -iname 'LICENCE*' -o -iname 'NOTICE*' -o -iname 'COPYING*' \) -print0 \
@@ -32,8 +43,6 @@ FROM mzmlpy_source AS mzmlpy-source
 FROM spxtacular_source AS spxtacular-source
 
 FROM ${SPECTARR_PYTHON_IMAGE}
-
-ARG SPECTARR_INSTALL_OPENMASSSPEC=true
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
@@ -78,7 +87,9 @@ COPY services/webhooks /app/services/webhooks
 COPY constraints.txt /app/constraints.txt
 
 RUN python -m pip install --no-cache-dir --upgrade pip==26.2.1
-RUN python -m pip install --no-cache-dir --constraint /app/constraints.txt \
+RUN --mount=type=bind,from=rawbridge-build,source=/wheels,target=/wheels \
+    python -m pip install --no-cache-dir --constraint /app/constraints.txt \
+      /wheels/*.whl \
       /opt/mzmlpy \
       '/opt/spxtacular[readers]' \
       '/app/backend[sdrf]' \
@@ -86,8 +97,6 @@ RUN python -m pip install --no-cache-dir --constraint /app/constraints.txt \
       /app/services/extractor \
       /app/services/mcp \
       /app/services/webhooks
-RUN test "$SPECTARR_INSTALL_OPENMASSSPEC" != "true" \
-    || python -m pip install --no-cache-dir --constraint /app/constraints.txt '/app/services/extractor[openmassspec]'
 RUN python -m pip check \
     && python -m pip uninstall --yes pip \
     && rm -rf /usr/local/lib/python*/ensurepip

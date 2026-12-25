@@ -41,7 +41,7 @@ Set `SPECTARR_KEEP_REHEARSAL=true` to retain the temporary installation for insp
 The portable gate does not include vendor files. Before promoting a release candidate to stable, run this matrix on an x86-64 host that has them:
 
 1. Thermo RAW file conversion to mzML, mzXML, MGF, and MS2
-2. One large vendor RAW file that exercises the OpenMassSpec fallback path
+2. One large vendor RAW file, indexed and then opened at its first, middle, and last scan in the viewer
 3. One atomic Bruker `.d` directory acquisition, converted to mzML
 4. Cancellation of a running conversion, followed by retry
 5. Checksum verification after authenticated download

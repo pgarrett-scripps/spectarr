@@ -40,6 +40,8 @@ Ordinary gzip uses rapidgzip instead of mzMLPy 0.10's full-memory fallback. Inde
 
 Native Thermo and Bruker viewing continues to prefer OpenMassSpec so its identities remain consistent with extraction. Installing tdfpy 5 does not silently switch existing native catalogs to a different reader. Upstream reports centroid differences in tdfpy 5, so numerical identity with the old optional Bruker path is not assumed.
 
+Update: rawbridge replaced OpenMassSpec after 0.5.1, and a migration queues re-indexing of the files OpenMassSpec had indexed.
+
 ## Fixed security findings
 
 1. The credential-free local API accepted requests without validating browser origin or DNS hostname. Host and origin checks now run before dispatch, including authentication setup. Cross-site requests and opaque origins are rejected. API responses receive no-store caching. The dashboard has a content security policy.

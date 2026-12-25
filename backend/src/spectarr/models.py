@@ -301,7 +301,7 @@ class Artifact(TimestampMixin, Base):
     sha256: Mapped[str] = mapped_column(String(64), nullable=False)
     bundle_manifest: Mapped[dict[str, Any] | None] = mapped_column(JSON)
     recipe_fingerprint: Mapped[str | None] = mapped_column(String(64), index=True)
-    # Holds the full latest extraction, so load it only where it is used.
+    # Can be large, so load it only where it is used.
     metadata_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False, deferred=True)
     immutable: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
 

@@ -2,6 +2,22 @@
 
 All notable changes to Spectarr will be documented in this file. Releases follow Semantic Versioning.
 
+## Unreleased
+
+- Fix wrong MS levels in vendor files. [rawbridge](https://github.com/pgarrett-scripps/rawbridge) replaces OpenMassSpec for indexing and viewing them. Run summaries built from the old indexes can be wrong too.
+- Fix empty indexes for gzip-compressed MGF files.
+- Upgrade note: a database migration queues every file indexed by OpenMassSpec, and every empty MGF index, for re-indexing. The jobs run in the background after the upgrade.
+- Open spectra anywhere in large files. The viewer goes straight to the selected scan, keeps recent files open, and unpacks large gzip files once into a bounded cache (`SPECTARR_SPECTRUM_CACHE_GB`).
+- Load file lists and project libraries without one database query per file.
+- API clients: `metadata_json.latest_extraction` on artifacts now holds a summary with large values as null. `GET /artifacts/{artifact_id}/extraction-results` still returns the full payload.
+- Stop conversions after `SPECTARR_CONVERSION_TIMEOUT_SECONDS`, four hours by default.
+- Give the converter its own directory for vendor bundles, so it cannot add files to the stored original.
+- Let conversions queued before 0.5.0 run again, with the current recipe recorded.
+- Shorten very large conversion reports instead of failing the upload.
+- Convert gzip-compressed MGF files, which rawbridge cannot open directly.
+- Delete the partial output of a failed conversion. The job keeps the error message.
+- Remove the `openmassspec` extra and the `SPECTARR_INSTALL_OPENMASSSPEC` build option.
+
 ## 0.5.1 - 2026-12-24
 
 - Load the run list, inbox, and overview without reading full extraction results. On a library of 303 runs, a 50-run page took 0.16 seconds instead of 2.6 and shrank from 7.1 MB to 0.25 MB.

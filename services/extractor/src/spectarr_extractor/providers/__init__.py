@@ -1,4 +1,4 @@
-"""Parser provider selection with optional OpenMassSpec support."""
+"""Parser provider selection by declared format."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from ..models import ExtractionResult, SpectrumObservation
 from .base import ParserProvider, ProviderError, ProviderUnavailable
 from .mgf import MgfProvider
 from .ms2 import Ms2Provider
-from .openmassspec import OpenMassSpecProvider
+from .vendor import RawbridgeProvider
 from .xml_formats import MzmlProvider, MzxmlProvider
 
 
@@ -18,7 +18,7 @@ class ProviderRegistry:
 
     def __init__(self, providers: list[ParserProvider] | None = None) -> None:
         self.providers = providers or [
-            OpenMassSpecProvider(),
+            RawbridgeProvider(),
             MzmlProvider(),
             MzxmlProvider(),
             MgfProvider(),

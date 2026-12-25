@@ -46,7 +46,7 @@ class Settings(BaseSettings):
     login_window_seconds: int = 300
     login_lock_seconds: int = 900
     spectrum_reader_url: str | None = None
-    spectrum_reader_timeout_seconds: float = 30.0
+    spectrum_reader_timeout_seconds: float = 120.0
     dashboard_root: Path | None = None
     mcp_public_url: str | None = None
     restore_mode: bool = False

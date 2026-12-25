@@ -4,15 +4,12 @@ import gzip
 import tempfile
 import unittest
 from pathlib import Path
-from types import SimpleNamespace
-from unittest.mock import patch
 
 from spectarr_extractor.models import BoundedSeries
 from spectarr_extractor.providers import ProviderRegistry
 from spectarr_extractor.providers.base import ProviderError
 from spectarr_extractor.providers.mgf import MgfProvider
 from spectarr_extractor.providers.ms2 import Ms2Provider
-from spectarr_extractor.providers.openmassspec import OpenMassSpecProvider
 from spectarr_extractor.providers.xml_formats import MzmlProvider, MzxmlProvider
 
 
@@ -162,63 +159,6 @@ class ProviderTests(unittest.TestCase):
         result = ProviderRegistry([BrokenOptional(), MgfProvider()]).extract(path)
         self.assertEqual(result.parser_provider, "spectarr-mgf")
         self.assertIn("optional failed", result.warnings[0])
-
-    def test_openmassspec_selects_declared_raw_case_insensitively(self) -> None:
-        class AvailableOpenMassSpec(OpenMassSpecProvider):
-            def is_available(self) -> bool:
-                return True
-
-        self.assertTrue(AvailableOpenMassSpec().supports(self.root / "content-hash", "RAW"))
-
-    def test_openmassspec_preserves_nested_precursor_metadata(self) -> None:
-        precursor = {"selected_mz": 352.515, "target_mz": 352.5, "charge": 3,
-                     "isolation_width": 1.3, "collision_energy": 27.0, "activation": "hcd"}
-        for nested in (precursor, SimpleNamespace(**precursor)):
-            spectrum = SimpleNamespace(ms_level=2, mz=[100.0, 200.0], intensity=[10.0, 30.0],
-                                       retention_time_sec=60.0, precursor=nested)
-            module = SimpleNamespace(iter_spectra=lambda _: iter([spectrum]))
-            observations = []
-            with patch.object(OpenMassSpecProvider, "_module", return_value=module):
-                OpenMassSpecProvider().extract(self.root / "sample.raw", on_spectrum=observations.append)
-            value = observations[0]
-            self.assertEqual(value.precursor_mz, 352.515)
-            self.assertEqual(value.precursor_charge, 3)
-            self.assertEqual(value.isolation_target_mz, 352.5)
-            self.assertEqual(value.isolation_lower_offset, 0.65)
-            self.assertEqual(value.isolation_upper_offset, 0.65)
-            self.assertEqual(value.collision_energy, 27.0)
-            self.assertEqual(value.activation_type, "hcd")
-
-    def test_openmassspec_preserves_flat_precursors_and_missing_ms1_precursors(self) -> None:
-        spectra = [SimpleNamespace(ms_level=1, mz=[], intensity=[]),
-                   SimpleNamespace(ms_level=2, mz=[], intensity=[], precursor_mz=500.2,
-                                   precursor_charge=2, precursor={"selected_mz": 999.0, "charge": 4})]
-        observations = []
-        module = SimpleNamespace(iter_spectra=lambda _: iter(spectra))
-        with patch.object(OpenMassSpecProvider, "_module", return_value=module):
-            OpenMassSpecProvider().extract(self.root / "sample.raw", on_spectrum=observations.append)
-        self.assertIsNone(observations[0].precursor_mz)
-        self.assertIsNone(observations[0].isolation_lower_offset)
-        self.assertEqual(observations[1].precursor_mz, 500.2)
-        self.assertEqual(observations[1].precursor_charge, 2)
-
-    def test_openmassspec_selects_vendor_directory_bundle(self) -> None:
-        class AvailableOpenMassSpec(OpenMassSpecProvider):
-            def is_available(self) -> bool:
-                return True
-
-        self.assertTrue(
-            AvailableOpenMassSpec().supports(self.root / "sample.d", "vendor_directory")
-        )
-
-    def test_openmassspec_leaves_open_formats_to_builtin_parsers(self) -> None:
-        class AvailableOpenMassSpec(OpenMassSpecProvider):
-            def is_available(self) -> bool:
-                return True
-
-        provider = AvailableOpenMassSpec()
-        self.assertFalse(provider.supports(self.root / "sample.mzML", "mzML"))
-        self.assertFalse(provider.supports(self.root / "sample.mgf", "MGF"))
 
 
 if __name__ == "__main__":
