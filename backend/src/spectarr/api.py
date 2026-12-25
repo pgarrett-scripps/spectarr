@@ -6,7 +6,6 @@ import secrets
 import shutil
 import base64
 import binascii
-import time
 from collections import Counter
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -17,7 +16,7 @@ from uuid import NAMESPACE_URL, UUID, uuid5
 from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, Request, UploadFile, status
 from fastapi.responses import Response, StreamingResponse
 from pydantic import ValidationError
-from sqlalchemy import and_, delete, func, or_, select, text, update
+from sqlalchemy import and_, func, or_, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload, lazyload, selectinload, undefer
 
@@ -48,7 +47,6 @@ from .models import (
     SdrfDocument,
     SdrfRow,
     SpectrumCatalog,
-    SpectrumCatalogEntry,
 )
 from .schemas import (
     AnnotationCreate,
@@ -95,6 +93,18 @@ from .schemas import (
 from .storage import LocalArtifactStorage, StoredObject
 from .spectrum_reader import SpectrumReaderClient, SpectrumReaderError
 from .pipeline import schedule_source_pipeline
+from .spectrum_catalogs import (
+    SpectrumOverlap,
+    add_entries,
+    delete_unused_catalogs,
+    drop_blocks,
+    drop_copies,
+    load_index,
+    merged_index,
+    ready_catalog,
+    store_index,
+)
+from .spectrum_index import RANGES, SpectrumIndex, search
 from .processing import (
     batch_view,
     builtin_profile_for_format,
@@ -1095,57 +1105,6 @@ def get_artifact(artifact_id: str, session: SessionDep) -> Artifact:
     return fetch_or_404(session, Artifact, artifact_id)
 
 
-def _active_spectrum_catalog(session: Session, artifact_id: str) -> SpectrumCatalog | None:
-    return session.scalar(
-        select(SpectrumCatalog)
-        .where(
-            SpectrumCatalog.artifact_id == artifact_id,
-            SpectrumCatalog.status == "ready",
-        )
-        .order_by(SpectrumCatalog.created_at.desc())
-    )
-
-
-SPECTRUM_DELETE_BATCH = 1000
-
-
-def _delete_spectrum_entries(session: Session, catalog_id: str) -> None:
-    """Delete rows in small transactions. SQLite allows one writer, so one long delete blocks every other write."""
-    while True:
-        entry_ids = list(
-            session.scalars(
-                select(SpectrumCatalogEntry.id)
-                .where(SpectrumCatalogEntry.catalog_id == catalog_id)
-                .limit(SPECTRUM_DELETE_BATCH)
-            )
-        )
-        if not entry_ids:
-            return
-        session.execute(
-            delete(SpectrumCatalogEntry)
-            .where(SpectrumCatalogEntry.id.in_(entry_ids))
-            .execution_options(synchronize_session=False)
-        )
-        session.commit()
-        if len(entry_ids) == SPECTRUM_DELETE_BATCH:
-            time.sleep(0.05)  # Let a waiting writer in.
-
-
-def _delete_unused_spectrum_catalogs(session: Session, artifact_id: str) -> None:
-    unused = list(
-        session.scalars(
-            select(SpectrumCatalog.id).where(
-                SpectrumCatalog.artifact_id == artifact_id,
-                SpectrumCatalog.status.in_(["building", "failed"]),
-            )
-        )
-    )
-    for catalog_id in unused:
-        _delete_spectrum_entries(session, catalog_id)
-        session.execute(delete(SpectrumCatalog).where(SpectrumCatalog.id == catalog_id))
-        session.commit()
-
-
 def _spectrum_catalog_view(catalog: SpectrumCatalog) -> dict:
     return {
         "id": catalog.id,
@@ -1162,33 +1121,10 @@ def _spectrum_catalog_view(catalog: SpectrumCatalog) -> dict:
     }
 
 
-def _spectrum_entry_view(entry: SpectrumCatalogEntry) -> dict:
-    return {
-        "id": entry.id,
-        "index": entry.ms_level_index,
-        "ordinal": entry.ordinal,
-        "native_id": entry.native_id,
-        "scan_number": entry.scan_number,
-        "ms_level": entry.ms_level,
-        "rt": entry.retention_time_seconds,
-        "precursor_mz": entry.precursor_mz,
-        "precursor_charge": entry.precursor_charge,
-        "neutral_mass": entry.neutral_mass,
-        "isolation_lower_mz": entry.isolation_lower_mz,
-        "isolation_upper_mz": entry.isolation_upper_mz,
-        "peak_count": entry.peak_count,
-        "total_ion_current": entry.total_ion_current,
-        "base_peak_mz": entry.base_peak_mz,
-        "base_peak_intensity": entry.base_peak_intensity,
-        "mz_min": entry.mz_min,
-        "mz_max": entry.mz_max,
-        "polarity": entry.polarity,
-        "representation": entry.representation,
-        "collision_energy": entry.collision_energy,
-        "activation_type": entry.activation_type,
-        "ion_mobility": entry.ion_mobility,
-        "ion_mobility_unit": entry.ion_mobility_unit,
-    }
+def _spectrum_entry_view(row: dict) -> dict:
+    view = {"id": str(row["ordinal"]), "index": row["ms_level_index"], **row, "rt": row["retention_time_seconds"]}
+    del view["ms_level_index"], view["retention_time_seconds"]
+    return view
 
 
 def _encode_spectrum_cursor(sort: str, direction: str, value: object, row_id: str) -> str:
@@ -1209,7 +1145,7 @@ def _decode_spectrum_cursor(cursor: str, sort: str, direction: str) -> dict:
         if (
             value.get("sort") != sort
             or value.get("direction") != direction
-            or not isinstance(value.get("id"), str)
+            or not str(value.get("id")).isdecimal()
             or (
                 cursor_value is not None
                 and (isinstance(cursor_value, bool) or not isinstance(cursor_value, (int, float)))
@@ -1236,7 +1172,7 @@ def begin_spectrum_catalog(
     _worker_auth: WorkerAuthDep,
 ) -> dict:
     artifact = fetch_or_404(session, Artifact, artifact_id)
-    _delete_unused_spectrum_catalogs(session, artifact_id)
+    delete_unused_catalogs(session, artifact_id)
     catalog = SpectrumCatalog(
         artifact_id=artifact_id,
         extractor=payload.extractor,
@@ -1267,15 +1203,10 @@ def append_spectrum_catalog_entries(
         raise HTTPException(status.HTTP_404_NOT_FOUND, "SpectrumCatalog not found")
     if catalog.status != "building":
         raise HTTPException(status.HTTP_409_CONFLICT, "Spectrum catalog is not accepting rows")
-    session.add_all(
-        [
-            SpectrumCatalogEntry(catalog_id=catalog.id, **entry.model_dump())
-            for entry in payload.entries
-        ]
-    )
     try:
+        add_entries(session, catalog.id, [entry.model_dump() for entry in payload.entries])
         session.commit()
-    except IntegrityError as error:
+    except (IntegrityError, SpectrumOverlap) as error:
         session.rollback()
         raise HTTPException(
             status.HTTP_409_CONFLICT,
@@ -1300,11 +1231,8 @@ def complete_spectrum_catalog(
         raise HTTPException(status.HTTP_404_NOT_FOUND, "SpectrumCatalog not found")
     if catalog.status != "building":
         raise HTTPException(status.HTTP_409_CONFLICT, "Spectrum catalog is not building")
-    actual_count = session.scalar(
-        select(func.count(SpectrumCatalogEntry.id)).where(
-            SpectrumCatalogEntry.catalog_id == catalog.id
-        )
-    ) or 0
+    data = merged_index(session, catalog.id)
+    actual_count = SpectrumIndex(data).count
     if actual_count != payload.spectrum_count:
         raise HTTPException(
             status.HTTP_409_CONFLICT,
@@ -1319,10 +1247,12 @@ def complete_spectrum_catalog(
         )
         .values(status="failed", error="Replaced by a newer index")
     )
+    store_index(session, catalog, data)
     catalog.status = "ready"
     catalog.spectrum_count = actual_count
     session.commit()
-    _delete_unused_spectrum_catalogs(session, artifact_id)
+    delete_unused_catalogs(session, artifact_id)
+    drop_copies(session, catalog)
     session.refresh(catalog)
     return _spectrum_catalog_view(catalog)
 
@@ -1346,8 +1276,8 @@ def fail_spectrum_catalog(
     catalog.status = "failed"
     catalog.error = payload.error
     catalog.spectrum_count = 0
+    drop_blocks(session, catalog.id)
     session.commit()
-    _delete_spectrum_entries(session, catalog.id)
     session.refresh(catalog)
     return _spectrum_catalog_view(catalog)
 
@@ -1355,8 +1285,8 @@ def fail_spectrum_catalog(
 @router.get("/artifacts/{artifact_id}/spectrum-catalog", tags=["spectra"])
 def spectrum_catalog_status(artifact_id: str, session: SessionDep) -> dict:
     fetch_or_404(session, Artifact, artifact_id)
-    catalog = _active_spectrum_catalog(session, artifact_id)
-    if catalog:
+    catalog = ready_catalog(session, artifact_id)
+    if catalog and load_index(session, catalog):
         return _spectrum_catalog_view(catalog)
     latest = session.scalar(
         select(SpectrumCatalog)
@@ -1381,83 +1311,38 @@ def query_artifact_spectra(
     session: SessionDep,
 ) -> dict:
     fetch_or_404(session, Artifact, artifact_id)
-    catalog = _active_spectrum_catalog(session, artifact_id)
-    if catalog is None:
+    catalog = ready_catalog(session, artifact_id)
+    index = load_index(session, catalog) if catalog else None
+    if catalog is None or index is None:
         raise HTTPException(
             status.HTTP_409_CONFLICT,
             "A persistent spectrum catalog is not available for this artifact",
         )
-    filters = [SpectrumCatalogEntry.catalog_id == catalog.id]
-    if payload.ms_levels:
-        filters.append(SpectrumCatalogEntry.ms_level.in_(payload.ms_levels))
-    if payload.charges:
-        filters.append(SpectrumCatalogEntry.precursor_charge.in_(payload.charges))
-    if payload.polarities:
-        filters.append(SpectrumCatalogEntry.polarity.in_(payload.polarities))
-    if payload.representations:
-        filters.append(SpectrumCatalogEntry.representation.in_(payload.representations))
-    if payload.native_id:
-        filters.append(SpectrumCatalogEntry.native_id.ilike(f"%{payload.native_id}%"))
-    range_fields = {
-        "scan_number": SpectrumCatalogEntry.scan_number,
-        "retention_time": SpectrumCatalogEntry.retention_time_seconds,
-        "precursor_mz": SpectrumCatalogEntry.precursor_mz,
-        "neutral_mass": SpectrumCatalogEntry.neutral_mass,
-        "peak_count": SpectrumCatalogEntry.peak_count,
-        "total_ion_current": SpectrumCatalogEntry.total_ion_current,
-        "base_peak_mz": SpectrumCatalogEntry.base_peak_mz,
-    }
-    for name, column in range_fields.items():
-        minimum = getattr(payload, f"{name}_min")
-        maximum = getattr(payload, f"{name}_max")
-        if minimum is not None:
-            filters.append(column >= minimum)
-        if maximum is not None:
-            filters.append(column <= maximum)
-    total = session.scalar(
-        select(func.count(SpectrumCatalogEntry.id)).where(*filters)
-    ) or 0
-    sort_column = getattr(SpectrumCatalogEntry, payload.sort)
+    after = None
     if payload.cursor:
         cursor = _decode_spectrum_cursor(payload.cursor, payload.sort, payload.direction)
-        value = cursor["value"]
-        row_id = cursor["id"]
-        if value is None:
-            filters.append(
-                and_(sort_column.is_(None), SpectrumCatalogEntry.id > row_id)
-            )
-        else:
-            comparison = sort_column > value if payload.direction == "asc" else sort_column < value
-            filters.append(
-                or_(
-                    comparison,
-                    and_(sort_column == value, SpectrumCatalogEntry.id > row_id),
-                    sort_column.is_(None),
-                )
-            )
-    ordering = (
-        sort_column.asc().nullslast()
-        if payload.direction == "asc"
-        else sort_column.desc().nullslast()
+        after = (cursor["value"], int(cursor["id"]))
+    total, positions = search(
+        index,
+        choices={
+            "ms_level": payload.ms_levels,
+            "precursor_charge": payload.charges,
+            "polarity": payload.polarities,
+            "representation": payload.representations,
+        },
+        ranges={
+            column: (getattr(payload, f"{name}_min"), getattr(payload, f"{name}_max")) for name, column in RANGES.items()
+        },
+        native_id=payload.native_id,
+        sort=payload.sort,
+        descending=payload.direction == "desc",
+        after=after,
+        limit=payload.limit + 1,
     )
-    entries = list(
-        session.scalars(
-            select(SpectrumCatalogEntry)
-            .where(*filters)
-            .order_by(ordering, SpectrumCatalogEntry.id.asc())
-            .limit(payload.limit + 1)
-        )
-    )
-    has_more = len(entries) > payload.limit
-    page = entries[: payload.limit]
+    page = [index.row(position) for position in positions[: payload.limit]]
     next_cursor = (
-        _encode_spectrum_cursor(
-            payload.sort,
-            payload.direction,
-            getattr(page[-1], payload.sort),
-            page[-1].id,
-        )
-        if has_more and page
+        _encode_spectrum_cursor(payload.sort, payload.direction, page[-1][payload.sort], str(page[-1]["ordinal"]))
+        if len(positions) > payload.limit
         else None
     )
     return {
@@ -1468,7 +1353,7 @@ def query_artifact_spectra(
         "total": total,
         "limit": payload.limit,
         "next_cursor": next_cursor,
-        "items": [_spectrum_entry_view(entry) for entry in page],
+        "items": [_spectrum_entry_view(row) for row in page],
     }
 
 
@@ -1480,15 +1365,9 @@ async def get_catalog_spectrum(
     storage: StorageDep,
     spectrum_reader: SpectrumReaderDep,
 ) -> dict:
-    entry = session.scalar(
-        select(SpectrumCatalogEntry)
-        .join(SpectrumCatalog, SpectrumCatalogEntry.catalog_id == SpectrumCatalog.id)
-        .where(
-            SpectrumCatalogEntry.id == entry_id,
-            SpectrumCatalog.artifact_id == artifact_id,
-            SpectrumCatalog.status == "ready",
-        )
-    )
+    catalog = ready_catalog(session, artifact_id)
+    index = load_index(session, catalog) if catalog else None
+    entry = index.find(int(entry_id)) if index and entry_id.isdecimal() else None
     if entry is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Spectrum catalog entry not found")
     payload = await get_artifact_spectrum(
@@ -1496,18 +1375,18 @@ async def get_catalog_spectrum(
         session,
         storage,
         spectrum_reader,
-        ms_level=entry.ms_level,
-        index=None if entry.native_id else entry.ms_level_index,
+        ms_level=entry["ms_level"],
+        index=None if entry["native_id"] else entry["ms_level_index"],
         scan_number=None,
-        native_id=entry.native_id,
+        native_id=entry["native_id"],
     )
     metadata = payload.get("metadata")
     if isinstance(metadata, dict):
         catalog_metadata = {
-            "ms_level": entry.ms_level,
-            "native_id": entry.native_id,
-            "scan_number": entry.scan_number,
-            "rt": entry.retention_time_seconds,
+            "ms_level": entry["ms_level"],
+            "native_id": entry["native_id"],
+            "scan_number": entry["scan_number"],
+            "rt": entry["retention_time_seconds"],
         }
         payload = {
             **payload,

@@ -29,7 +29,7 @@ scripts/backup.sh /srv/spectarr-backups
 scripts/verify-backup.sh /srv/spectarr-backups/spectarr-YYYYMMDDTHHMMSSZ
 ```
 
-New backups contain `snapshot.tar`, `IMAGE`, and `SHA256SUMS`. The snapshot contains a SQLite backup, storage, and persistent runtime secrets. The image reference identifies a compatible verifier. A partial archive has a `.partial` suffix and is not a completed backup.
+New backups contain `snapshot.tar`, `IMAGE`, and `SHA256SUMS`. The snapshot contains a SQLite backup without the scan lists, storage, and persistent runtime secrets. The image reference identifies a compatible verifier. A partial archive has a `.partial` suffix and is not a completed backup.
 
 Snapshot creation holds an exclusive storage maintenance lock from database capture through archive completion. Reads remain available. API mutations receive HTTP 503 with `Retry-After` while the snapshot is being made. Schedule large backups during a quiet processing period to avoid interrupting active worker writes. Keep backups outside the live data directory and protect them as carefully as the original data because they contain credentials and acquisition files.
 
@@ -59,7 +59,7 @@ For an actual recovery, first verify and extract the backup into a new data dire
 docker compose exec -T spectarr spectarr-backup verify-files /data/spectarr.db /data/storage
 ```
 
-Once verification succeeds and the original instance is stopped, remove restore mode and start normal processing. Review outstanding jobs and webhook deliveries before enabling workers. A restored queue represents the point in time captured by the backup.
+Once verification succeeds and the original instance is stopped, remove restore mode and start normal processing. Spectarr then queues a metadata job for every file whose scan list the backup left out. Review outstanding jobs and webhook deliveries before enabling workers. A restored queue represents the point in time captured by the backup.
 
 ## Dependency and release checks
 

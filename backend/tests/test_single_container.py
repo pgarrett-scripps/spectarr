@@ -16,6 +16,7 @@ from spectarr.runtime import (
     _filesystem_type_for,
     prepare_runtime_secrets,
     process_commands,
+    run_database_migrations,
     verify_storage_identity,
 )
 
@@ -60,6 +61,20 @@ def test_supervisor_runs_every_component_in_one_container() -> None:
         "webhooks",
         "MCP",
     ]
+
+
+def test_database_migrates_before_the_api_starts(tmp_path, monkeypatch) -> None:
+    database = tmp_path / "spectarr.db"
+    monkeypatch.setattr("spectarr.runtime.child_identity", dict)
+    monkeypatch.setenv("SPECTARR_DATABASE_URL", f"sqlite:///{database}")
+    assert run_database_migrations(lambda: True) is False
+    assert run_database_migrations(lambda: False) is True
+    with closing(sqlite3.connect(database)) as connection:
+        assert connection.execute("SELECT count(*) FROM alembic_version").fetchone() == (1,)
+
+    monkeypatch.setenv("SPECTARR_DATABASE_URL", f"sqlite:///{tmp_path / 'absent' / 'spectarr.db'}")
+    with pytest.raises(RuntimeError, match="migration exited"):
+        run_database_migrations(lambda: False)
 
 
 def test_runtime_secrets_are_generated_and_reused(tmp_path, monkeypatch) -> None:

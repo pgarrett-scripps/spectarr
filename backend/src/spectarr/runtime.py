@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections.abc import Callable
 from pathlib import Path
 from urllib import error, request
 
@@ -215,6 +216,21 @@ def warn_if_database_on_network_filesystem() -> None:
         )
 
 
+def run_database_migrations(should_stop: Callable[[], bool]) -> bool:
+    """Migrate before the API starts. Converting a large database takes longer than the API startup limit."""
+    process = subprocess.Popen([sys.executable, "-m", "spectarr.migrations"], **child_identity())
+    try:
+        while process.poll() is None:
+            if should_stop():
+                return False
+            time.sleep(0.1)
+    finally:
+        terminate([process])
+    if process.returncode:
+        raise RuntimeError(f"Database migration exited with status {process.returncode}")
+    return True
+
+
 def wait_for_api(api_process: subprocess.Popen, timeout_seconds: float = 120) -> None:
     deadline = time.monotonic() + timeout_seconds
     while time.monotonic() < deadline:
@@ -248,6 +264,8 @@ def main() -> int:
     warn_if_database_on_network_filesystem()
     prepare_runtime_secrets()
     os.environ["HOME"] = "/tmp/spectarr-home"
+    # SQLite rewrites a whole database here when it shrinks one. The container's /tmp can be too small.
+    os.environ.setdefault("SQLITE_TMPDIR", str(DATA_ROOT / "scratch"))
     os.environ.setdefault("SPECTARR_API_URL", API_URL)
     os.environ.setdefault("SPECTARR_URL", API_URL)
     os.environ.setdefault("SPECTARR_SPECTRUM_READER_URL", "http://127.0.0.1:8002")
@@ -263,6 +281,8 @@ def main() -> int:
     signal.signal(signal.SIGINT, stop)
     commands = process_commands()
     try:
+        if not run_database_migrations(lambda: stopping):
+            return 0
         for name, command in commands[:2]:
             process = subprocess.Popen(command, **child_identity())
             children.append((name, process))

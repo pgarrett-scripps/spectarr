@@ -977,7 +977,8 @@ def test_alembic_migrates_an_empty_database(tmp_path: Path) -> None:
         tables = set(inspect(verification_engine).get_table_names())
     finally:
         verification_engine.dispose()
-    assert {"alembic_version", "users", "upload_sessions", "extraction_results", "spectrum_catalogs", "spectrum_catalog_entries", "event_outbox"} <= tables
+    assert {"alembic_version", "users", "upload_sessions", "extraction_results", "spectrum_catalogs", "spectrum_index_blocks", "event_outbox"} <= tables
+    assert "spectrum_catalog_entries" not in tables
 
 
 def test_migration_root_can_be_configured_for_an_installed_runtime(

@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import logging
 import os
+import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 from alembic import command
@@ -11,6 +14,9 @@ from sqlalchemy.schema import CreateColumn
 from .config import get_settings
 from .database import Base
 from . import models  # noqa: F401
+
+logger = logging.getLogger(__name__)
+RECLAIM_MINIMUM_PAGES = 25_000  # About 100 MB
 
 
 def run_migrations() -> None:
@@ -31,6 +37,25 @@ def upgrade_database(database_url: str) -> None:
         return
     migration_engine.dispose()
     command.upgrade(config, "head")
+    reclaim_space(database_url)
+
+
+def reclaim_space(database_url: str) -> None:
+    """Shrink the database file after a migration removed most of its content."""
+    path = database_url.removeprefix("sqlite:///")
+    if path == database_url or path == ":memory:":
+        return
+    with closing(sqlite3.connect(path, timeout=30)) as connection:
+        pages = connection.execute("PRAGMA page_count").fetchone()[0]
+        unused = connection.execute("PRAGMA freelist_count").fetchone()[0]
+        if unused < RECLAIM_MINIMUM_PAGES or unused * 2 < pages:
+            return
+        logger.info("Shrinking the database")
+        try:
+            connection.execute("VACUUM")
+            connection.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        except sqlite3.OperationalError:
+            logger.exception("Could not shrink the database. Spectarr tries again at the next start.")
 
 
 def migration_root() -> Path:
@@ -64,3 +89,7 @@ def adopt_legacy_database(migration_engine) -> None:
         for table in Base.metadata.sorted_tables:
             for index in table.indexes:
                 index.create(connection, checkfirst=True)
+
+
+if __name__ == "__main__":
+    run_migrations()

@@ -1,6 +1,6 @@
 """Spectarr metadata extraction service."""
 
-__version__ = "0.6.0"
+__version__ = "0.6.1"
 
 from .models import ExtractionResult, SpectrumObservation
 from .providers import ProviderRegistry

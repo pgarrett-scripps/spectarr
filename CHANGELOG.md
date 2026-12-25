@@ -2,6 +2,15 @@
 
 All notable changes to Spectarr will be documented in this file. Releases follow Semantic Versioning.
 
+## 0.6.1 - 2026-12-25
+
+- Store each file's scan list as one compressed block instead of one database row per scan.
+- Stop storing a second scan list for a converted copy that lists the same scans as its source file. The copy then shows the source file's peak counts and m/z ranges in the scan list.
+- Leave scan lists out of backups. After a restore, Spectarr rebuilds them from the files in the background.
+- Finish database migrations before the API starts, without a time limit. A migration longer than two minutes used to restart the container and begin again.
+- Upgrade note: a database migration converts the existing scan lists and then shrinks the database file. Nothing is re-indexed. Spectarr is unavailable while it runs.
+- API clients: spectrum `id` values from `POST /artifacts/{artifact_id}/spectra/query` are now the scan's position in the file. Stored ids and cursors from earlier versions no longer work.
+
 ## 0.6.0 - 2026-12-25
 
 - Redesign the dashboard. Every page has one purpose, and explanations moved out of the interface into the documentation.
