@@ -1,7 +1,9 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { SpectrumExplorer, SpectrumPlot } from './SpectrumExplorer'
-import type { Artifact, Job, SpectrumCatalogPage, SpxtacularSpectrum } from '../types'
+import { ApiError } from '../api/client'
+import { SpectrumExplorer } from './SpectrumExplorer'
+import { SpectrumPlot } from './SpectrumPlot'
+import type { Artifact, Job, SpectrumCatalogPage, SpectrumQueryRequest, SpxtacularSpectrum } from '../types'
 
 
 const artifact: Artifact = {
@@ -70,6 +72,17 @@ const queuedCatalogJob: Job = {
 
 afterEach(cleanup)
 
+type Props = Parameters<typeof SpectrumExplorer>[0]
+
+function setup(props: Partial<Props> = {}) {
+  const loadSpectrum = vi.fn().mockResolvedValue(spectrum)
+  const loadQuery = vi.fn().mockResolvedValue(catalog)
+  render(<SpectrumExplorer artifacts={[artifact]} loadSpectrum={loadSpectrum} loadQuery={loadQuery} {...props} />)
+  return { loadSpectrum, loadQuery }
+}
+
+const withPrecursor = (metadata: Partial<SpxtacularSpectrum['metadata']>) => vi.fn().mockResolvedValue({ ...spectrum, metadata: { ...spectrum.metadata, ...metadata } })
+
 describe('SpectrumExplorer', () => {
   it('keeps plot coordinates and peak inspection aligned when the viewport narrows', () => {
     let resized: ResizeObserverCallback | undefined
@@ -86,134 +99,13 @@ describe('SpectrumExplorer', () => {
       act(() => resized?.([{ contentRect: bounds } as ResizeObserverEntry], {} as ResizeObserver))
       expect(chart).toHaveAttribute('viewBox', '0 0 320 230')
       expect(chart.querySelectorAll('.spectrum-sticks line')).toHaveLength(3)
-      fireEvent.mouseMove(chart, { clientX: 180 })
+      fireEvent.pointerMove(chart, { clientX: 180 })
       expect(screen.getByText('m/z 150.50000')).toBeVisible()
       unmount()
       expect(disconnect).toHaveBeenCalledOnce()
     } finally {
       vi.unstubAllGlobals()
     }
-  })
-
-  it('loads an MGF MS2 spectrum and renders its scientific metadata', async () => {
-    const loader = vi.fn().mockResolvedValue(spectrum)
-    render(<SpectrumExplorer artifacts={[artifact]} loadSpectrum={loader} loadQuery={vi.fn().mockResolvedValue(catalog)} />)
-
-    await waitFor(() => expect(loader).toHaveBeenCalledWith('artifact-1', { msLevel: 2, index: 0 }))
-    expect(await screen.findByText('scan=42')).toBeInTheDocument()
-    expect(screen.getByText('500.2500 (2+)')).toBeInTheDocument()
-    expect(screen.getByRole('img', { name: 'centroid spectrum' })).toBeInTheDocument()
-  })
-
-  it('renders schema 2 precursor metadata', async () => {
-    const current: SpxtacularSpectrum = { ...spectrum, schema_version: 2, metadata: { ...spectrum.metadata, precursors: [{ precursor_mz: 612.3456, intensity: 0, charge: 3, im: 1.1, im_type: 'ook0', is_monoisotopic: null }] } }
-    render(<SpectrumExplorer artifacts={[artifact]} loadSpectrum={vi.fn().mockResolvedValue(current)} loadQuery={vi.fn().mockResolvedValue(catalog)} />)
-    expect(await screen.findByText('612.3456 (3+)')).toBeInTheDocument()
-  })
-
-  it('loads the next zero-based spectrum position', async () => {
-    const loader = vi.fn().mockResolvedValue(spectrum)
-    const entryLoader = vi.fn().mockResolvedValue(spectrum)
-    render(<SpectrumExplorer artifacts={[artifact]} loadSpectrum={loader} loadQuery={vi.fn().mockResolvedValue(catalog)} loadCatalogSpectrum={entryLoader} />)
-    await waitFor(() => expect(loader).toHaveBeenCalledTimes(1))
-
-    fireEvent.click(await screen.findByRole('button', { name: /1.50 min 42 MS2/ }))
-    await waitFor(() => expect(entryLoader).toHaveBeenLastCalledWith('artifact-1', 'entry-42'))
-    fireEvent.click(screen.getByRole('button', { name: 'Next spectrum' }))
-
-    await waitFor(() => expect(entryLoader).toHaveBeenLastCalledWith('artifact-1', 'entry-43'))
-  })
-
-  it('browses lightweight summaries and selects by native ID', async () => {
-    const loader = vi.fn().mockResolvedValue(spectrum)
-    const entryLoader = vi.fn().mockResolvedValue(spectrum)
-    render(<SpectrumExplorer artifacts={[artifact]} loadSpectrum={loader} loadQuery={vi.fn().mockResolvedValue(catalog)} loadCatalogSpectrum={entryLoader} />)
-    await waitFor(() => expect(loader).toHaveBeenCalledTimes(1))
-
-    expect(await screen.findByText('622.3100')).toBeInTheDocument()
-    fireEvent.click(screen.getByText('43'))
-
-    await waitFor(() => expect(entryLoader).toHaveBeenLastCalledWith('artifact-1', 'entry-43'))
-  })
-
-  it('finds the spectrum nearest a retention time in minutes', async () => {
-    const loader = vi.fn().mockResolvedValue(spectrum)
-    const queryLoader = vi.fn().mockResolvedValue(catalog)
-    const entryLoader = vi.fn().mockResolvedValue(spectrum)
-    render(<SpectrumExplorer artifacts={[artifact]} loadSpectrum={loader} loadQuery={queryLoader} loadCatalogSpectrum={entryLoader} />)
-
-    fireEvent.change(screen.getByRole('spinbutton', { name: 'RT (min) minimum' }), { target: { value: '1.6' } })
-
-    await waitFor(() => expect(queryLoader).toHaveBeenLastCalledWith('artifact-1', expect.objectContaining({ msLevels: [2], retentionTimeMin: 96 })))
-    fireEvent.click(screen.getByText('43'))
-    await waitFor(() => expect(entryLoader).toHaveBeenLastCalledWith('artifact-1', 'entry-43'))
-  })
-
-  it('moves the viewer to the first row after filtering excludes the selection', async () => {
-    const loader = vi.fn().mockResolvedValue(spectrum)
-    const entryLoader = vi.fn().mockResolvedValue(spectrum)
-    const queryLoader = vi.fn().mockImplementation((_artifactId: string, request: { scanNumberMin?: number }) => Promise.resolve(
-      request.scanNumberMin === 43 ? { ...catalog, total: 1, items: [catalog.items[1]] } : catalog
-    ))
-    render(<SpectrumExplorer artifacts={[artifact]} loadSpectrum={loader} loadQuery={queryLoader} loadCatalogSpectrum={entryLoader} />)
-
-    await waitFor(() => expect(entryLoader).toHaveBeenLastCalledWith('artifact-1', 'entry-42'))
-    fireEvent.change(screen.getByRole('spinbutton', { name: 'Scan minimum' }), { target: { value: '43' } })
-
-    await waitFor(() => expect(entryLoader).toHaveBeenLastCalledWith('artifact-1', 'entry-43'))
-  })
-
-  it('uses the preferred run MS level for a RAW artifact', async () => {
-    const loader = vi.fn().mockResolvedValue(spectrum)
-    render(<SpectrumExplorer artifacts={[rawArtifact]} preferredMsLevel={2} loadSpectrum={loader} loadQuery={vi.fn().mockResolvedValue(catalog)} />)
-
-    await waitFor(() => expect(loader).toHaveBeenCalledWith('raw-artifact', { msLevel: 2, index: 0 }))
-  })
-
-  it('prefers an mzML derivative over a RAW source for reliable catalog access', async () => {
-    const loader = vi.fn().mockResolvedValue(spectrum)
-    const mzmlArtifact = { ...artifact, id: 'mzml-artifact', name: 'sample.mzML', format: 'mzML' as const, role: 'derived' as const }
-    render(<SpectrumExplorer artifacts={[rawArtifact, mzmlArtifact]} preferredMsLevel={2} loadSpectrum={loader} loadQuery={vi.fn().mockResolvedValue(catalog)} />)
-
-    expect(screen.getByRole('combobox', { name: 'Spectrum artifact' })).toHaveValue('mzml-artifact')
-    await waitFor(() => expect(loader).toHaveBeenCalledWith('mzml-artifact', { msLevel: 2, index: 0 }))
-  })
-
-  it('polls a catalog build and reports the real extraction failure', async () => {
-    const loader = vi.fn().mockResolvedValue(spectrum)
-    const fallbackCatalog = { ...catalog, schema_version: 1 as const, strategy: 'fallback' as const }
-    const buildCatalog = vi.fn().mockResolvedValue(queuedCatalogJob)
-    const loadJob = vi.fn().mockResolvedValue({ ...queuedCatalogJob, status: 'failed', detail: 'Reader could not open this RAW file' })
-    render(<SpectrumExplorer artifacts={[rawArtifact]} preferredMsLevel={2} loadSpectrum={loader} loadQuery={vi.fn().mockResolvedValue(fallbackCatalog)} buildCatalog={buildCatalog} loadJob={loadJob} />)
-
-    fireEvent.click(await screen.findByRole('button', { name: 'Build catalog' }))
-
-    await waitFor(() => expect(loadJob).toHaveBeenCalledWith('job-catalog'))
-    expect(await screen.findByRole('alert')).toHaveTextContent('Reader could not open this RAW file')
-    expect(screen.getByRole('button', { name: 'Retry catalog' })).toBeEnabled()
-  })
-
-  it('loads the indexed catalog when a catalog build completes', async () => {
-    const loader = vi.fn().mockResolvedValue(spectrum)
-    const fallbackCatalog = { ...catalog, schema_version: 1 as const, strategy: 'fallback' as const }
-    const queryLoader = vi.fn().mockResolvedValueOnce(fallbackCatalog).mockResolvedValue(catalog)
-    const buildCatalog = vi.fn().mockResolvedValue(queuedCatalogJob)
-    const loadJob = vi.fn().mockResolvedValue({ ...queuedCatalogJob, status: 'complete', progress: 100 })
-    render(<SpectrumExplorer artifacts={[artifact]} loadSpectrum={loader} loadQuery={queryLoader} buildCatalog={buildCatalog} loadJob={loadJob} />)
-
-    fireEvent.click(await screen.findByRole('button', { name: 'Build catalog' }))
-
-    expect(await screen.findByText('Indexed catalog')).toBeInTheDocument()
-    expect(queryLoader).toHaveBeenCalledTimes(2)
-  })
-
-  it('disables unavailable levels and stops at a known spectrum boundary', async () => {
-    const loader = vi.fn().mockResolvedValue(spectrum)
-    render(<SpectrumExplorer artifacts={[rawArtifact]} preferredMsLevel={2} spectrumCounts={{ '1': 0, '2': 1 }} loadSpectrum={loader} loadQuery={vi.fn().mockResolvedValue({ ...catalog, total: 1, items: [catalog.items[0]] })} />)
-
-    await waitFor(() => expect(loader).toHaveBeenCalledTimes(1))
-    expect(screen.getByRole('checkbox', { name: 'MS1' })).toBeDisabled()
-    expect(screen.getByRole('button', { name: 'Next spectrum' })).toBeDisabled()
   })
 
   it('preserves a narrow profile apex while reducing browser plot points', () => {
@@ -233,62 +125,170 @@ describe('SpectrumExplorer', () => {
     expect(trace?.getAttribute('points')?.split(' ').length).toBeLessThanOrEqual(2000)
   })
 
-  it('formats a negative precursor charge with a minus sign', async () => {
-    const loader = vi.fn().mockResolvedValue({
-      ...spectrum,
-      metadata: { ...spectrum.metadata, precursors: [{ ...spectrum.metadata.precursors![0], charge: -2 }] }
-    })
-    render(<SpectrumExplorer artifacts={[artifact]} loadSpectrum={loader} loadQuery={vi.fn().mockResolvedValue(catalog)} />)
+  it('zooms into a dragged range and resets', () => {
+    render(<SpectrumPlot spectrum={spectrum} />)
+    const chart = screen.getByRole('img', { name: 'centroid spectrum' })
+    vi.spyOn(chart, 'getBoundingClientRect').mockReturnValue({ x: 0, y: 0, width: 820, height: 270, top: 0, right: 820, bottom: 270, left: 0, toJSON: () => ({}) })
+    chart.setPointerCapture = vi.fn()
+    fireEvent.pointerDown(chart, { clientX: 350 })
+    fireEvent.pointerMove(chart, { clientX: 500 })
+    fireEvent.pointerUp(chart, { clientX: 500 })
+    expect(chart.querySelectorAll('.spectrum-sticks line')).toHaveLength(1)
+    fireEvent.click(screen.getByRole('button', { name: 'Reset zoom' }))
+    expect(chart.querySelectorAll('.spectrum-sticks line')).toHaveLength(3)
+  })
 
+  it('opens the first scan of an MGF file and shows its metadata', async () => {
+    const { loadSpectrum, loadQuery } = setup()
+    await waitFor(() => expect(loadSpectrum).toHaveBeenCalledWith('artifact-1', 'entry-42'))
+    expect(loadQuery).toHaveBeenCalledWith('artifact-1', expect.objectContaining({ msLevels: [2] }))
+    expect(await screen.findByText('500.2500 (2+)')).toBeInTheDocument()
+    expect(screen.getByRole('img', { name: 'centroid spectrum' })).toBeInTheDocument()
+    expect(screen.queryByRole('group', { name: 'MS level' })).not.toBeInTheDocument()
+  })
+
+  it('renders schema 2 precursor metadata', async () => {
+    setup({ loadSpectrum: vi.fn().mockResolvedValue({ ...spectrum, schema_version: 2, metadata: { ...spectrum.metadata, precursors: [{ precursor_mz: 612.3456, intensity: 0, charge: 3, im: 1.1, im_type: 'ook0', is_monoisotopic: null }] } }) })
+    expect(await screen.findByText('612.3456 (3+)')).toBeInTheDocument()
+  })
+
+  it('writes a negative charge with a minus sign, from the charge or the polarity', async () => {
+    const precursor = spectrum.metadata.precursors![0]
+    setup({ loadSpectrum: withPrecursor({ precursors: [{ ...precursor, charge: -2 }] }) })
+    expect(await screen.findByText('500.2500 (2-)')).toBeInTheDocument()
+    cleanup()
+    setup({ loadSpectrum: withPrecursor({ polarity: 'negative', precursors: [{ ...precursor, charge: 2 }] }) })
     expect(await screen.findByText('500.2500 (2-)')).toBeInTheDocument()
   })
 
-  it('combines a vendor charge magnitude with negative scan polarity', async () => {
-    const loader = vi.fn().mockResolvedValue({
-      ...spectrum,
-      metadata: {
-        ...spectrum.metadata,
-        polarity: 'negative',
-        precursors: [{ ...spectrum.metadata.precursors![0], charge: 2 }]
-      }
-    })
-    render(<SpectrumExplorer artifacts={[artifact]} loadSpectrum={loader} loadQuery={vi.fn().mockResolvedValue(catalog)} />)
-
-    expect(await screen.findByText('500.2500 (2-)')).toBeInTheDocument()
+  it('steps through scans with the buttons, the list and the arrow keys', async () => {
+    const { loadSpectrum } = setup()
+    await waitFor(() => expect(loadSpectrum).toHaveBeenLastCalledWith('artifact-1', 'entry-42'))
+    expect(screen.getByRole('button', { name: 'Previous scan' })).toBeDisabled()
+    fireEvent.click(screen.getByRole('button', { name: 'Next scan' }))
+    await waitFor(() => expect(loadSpectrum).toHaveBeenLastCalledWith('artifact-1', 'entry-43'))
+    expect(screen.getByRole('button', { name: 'Next scan' })).toBeDisabled()
+    fireEvent.keyDown(screen.getByRole('listbox', { name: 'Scans' }), { key: 'ArrowUp' })
+    await waitFor(() => expect(loadSpectrum).toHaveBeenLastCalledWith('artifact-1', 'entry-42'))
+    fireEvent.click(screen.getByRole('option', { name: 'Scan 43, 1.60 min' }))
+    await waitFor(() => expect(loadSpectrum).toHaveBeenLastCalledWith('artifact-1', 'entry-43'))
   })
 
-  it('shows additional scan and per-peak metadata', async () => {
-    const detailed = {
+  it('loads the next page when stepping past the last loaded scan', async () => {
+    const loadQuery = vi.fn().mockImplementation(async (_id: string, request: SpectrumQueryRequest) => request.cursor
+      ? { ...catalog, items: [catalog.items[1]] }
+      : { ...catalog, items: [catalog.items[0]], next_cursor: 'more' })
+    const { loadSpectrum } = setup({ loadQuery })
+    await waitFor(() => expect(loadSpectrum).toHaveBeenLastCalledWith('artifact-1', 'entry-42'))
+    fireEvent.click(screen.getByRole('button', { name: 'Next scan' }))
+    await waitFor(() => expect(loadSpectrum).toHaveBeenLastCalledWith('artifact-1', 'entry-43'))
+  })
+
+  it('selects the nearest scan that is left after filtering', async () => {
+    const loadQuery = vi.fn().mockImplementation(async (_id: string, request: SpectrumQueryRequest) => request.peakCountMin === 4
+      ? { ...catalog, total: 1, items: [catalog.items[1]] }
+      : catalog)
+    const { loadSpectrum } = setup({ loadQuery })
+    await waitFor(() => expect(loadSpectrum).toHaveBeenLastCalledWith('artifact-1', 'entry-42'))
+    fireEvent.click(screen.getByRole('button', { name: 'Filters' }))
+    fireEvent.change(screen.getByRole('spinbutton', { name: 'Minimum peaks' }), { target: { value: '4' } })
+    await waitFor(() => expect(loadSpectrum).toHaveBeenLastCalledWith('artifact-1', 'entry-43'))
+    expect(screen.getByRole('button', { name: 'Filters (1)' })).toBeInTheDocument()
+  })
+
+  it('sends time filters in seconds', async () => {
+    const { loadQuery } = setup()
+    await screen.findByRole('listbox', { name: 'Scans' })
+    fireEvent.click(screen.getByRole('button', { name: 'Filters' }))
+    fireEvent.change(screen.getByRole('spinbutton', { name: 'Time (min) from' }), { target: { value: '1.6' } })
+    await waitFor(() => expect(loadQuery).toHaveBeenLastCalledWith('artifact-1', expect.objectContaining({ msLevels: [2], retentionTimeMin: 96 })))
+  })
+
+  it('says when a scan number does not exist', async () => {
+    const { loadQuery } = setup()
+    await screen.findByRole('listbox', { name: 'Scans' })
+    loadQuery.mockResolvedValue({ ...catalog, total: 0, items: [] })
+    const field = screen.getByRole('spinbutton', { name: 'Go to scan' })
+    fireEvent.change(field, { target: { value: '999' } })
+    fireEvent.submit(field.closest('form')!)
+    expect(await screen.findByRole('alert')).toHaveTextContent('No scan 999 in this file.')
+  })
+
+  it('starts at the strongest point of the chromatogram', async () => {
+    const { loadSpectrum } = setup({ chromatogram: [{ time: 1.5, intensity: 1 }, { time: 1.6, intensity: 9 }] })
+    await waitFor(() => expect(loadSpectrum).toHaveBeenLastCalledWith('artifact-1', 'entry-43'))
+    expect(screen.getByRole('img', { name: 'Total ion chromatogram' })).toBeInTheDocument()
+  })
+
+  it('leaves out a chromatogram that covers a single moment', async () => {
+    setup({ chromatogram: [{ time: 2.08, intensity: 10 }, { time: 2.08, intensity: 30 }] })
+    await screen.findAllByRole('option')
+    expect(screen.queryByRole('img', { name: 'Total ion chromatogram' })).not.toBeInTheDocument()
+  })
+
+  it('uses the preferred MS level and offers only levels the run has', async () => {
+    const { loadQuery } = setup({ artifacts: [rawArtifact], preferredMsLevel: 2 })
+    await waitFor(() => expect(loadQuery).toHaveBeenCalledWith('raw-artifact', expect.objectContaining({ msLevels: [2] })))
+    expect(screen.getByRole('button', { name: 'MS2' })).toHaveAttribute('aria-pressed', 'true')
+    cleanup()
+    setup({ artifacts: [rawArtifact], spectrumCounts: { '1': 0, '2': 2 } })
+    await screen.findByRole('listbox', { name: 'Scans' })
+    expect(screen.queryByRole('group', { name: 'MS level' })).not.toBeInTheDocument()
+  })
+
+  it('moves to a level the run has once the counts are known', async () => {
+    const loadQuery = vi.fn().mockImplementation((_id: string, query: SpectrumQueryRequest) => Promise.resolve(query.msLevels?.includes(2) ? catalog : { ...catalog, items: [], total: 0 }))
+    const props = { artifacts: [rawArtifact], loadQuery, loadSpectrum: vi.fn().mockResolvedValue(spectrum) }
+    const { rerender } = render(<SpectrumExplorer {...props} />)
+    expect(await screen.findByText('No MS1 scans.')).toBeVisible()
+    rerender(<SpectrumExplorer {...props} spectrumCounts={{ 2: 2 }} />)
+    expect(await screen.findAllByRole('option')).toHaveLength(2)
+    expect(screen.queryByText('No MS1 scans.')).not.toBeInTheDocument()
+  })
+
+  it('prefers a converted mzML over the RAW original', async () => {
+    const mzml = { ...artifact, id: 'mzml-artifact', name: 'sample.mzML', format: 'mzML' as const, role: 'derived' as const }
+    const { loadSpectrum } = setup({ artifacts: [rawArtifact, mzml] })
+    expect(screen.getByRole('combobox', { name: 'File' })).toHaveValue('mzml-artifact')
+    await waitFor(() => expect(loadSpectrum).toHaveBeenCalledWith('mzml-artifact', 'entry-42'))
+  })
+
+  it('indexes a file that has no scan list and opens it when done', async () => {
+    const loadQuery = vi.fn().mockRejectedValueOnce(new ApiError(409, 'Not indexed')).mockResolvedValue(catalog)
+    const buildCatalog = vi.fn().mockResolvedValue(queuedCatalogJob)
+    const loadJob = vi.fn().mockResolvedValue({ ...queuedCatalogJob, status: 'complete', progress: 100 })
+    setup({ loadQuery, buildCatalog, loadJob })
+    fireEvent.click(await screen.findByRole('button', { name: 'Index spectra' }))
+    expect(await screen.findByText('Indexing spectra')).toBeInTheDocument()
+    expect(await screen.findByRole('listbox', { name: 'Scans' }, { timeout: 4500 })).toBeInTheDocument()
+  })
+
+  it('reports why indexing failed and lets the user try again', async () => {
+    const loadJob = vi.fn().mockResolvedValue({ ...queuedCatalogJob, status: 'failed', detail: 'Reader could not open this RAW file' })
+    setup({ loadQuery: vi.fn().mockRejectedValue(new ApiError(409, 'Not indexed')), buildCatalog: vi.fn().mockResolvedValue(queuedCatalogJob), loadJob })
+    fireEvent.click(await screen.findByRole('button', { name: 'Index spectra' }))
+    expect(await screen.findByRole('alert', undefined, { timeout: 4500 })).toHaveTextContent('Reader could not open this RAW file')
+    expect(screen.getByRole('button', { name: 'Index spectra' })).toBeEnabled()
+  })
+
+  it('shows scan and per-peak details when the file has them', async () => {
+    setup({ loadSpectrum: vi.fn().mockResolvedValue({
       ...spectrum,
-      arrays: {
-        ...spectrum.arrays,
-        charge: [1, -2, 3],
-        im: [0.9, 1.1, 1.3],
-        iso_score: [0.7, 0.8, 0.9]
-      },
-      metadata: {
-        ...spectrum.metadata,
-        analyzer: 'orbitrap',
-        activation_type: 'HCD',
-        collision_energy: 28
-      }
-    }
-    render(<SpectrumExplorer artifacts={[artifact]} loadSpectrum={vi.fn().mockResolvedValue(detailed)} loadQuery={vi.fn().mockResolvedValue(catalog)} />)
+      arrays: { ...spectrum.arrays, charge: [1, -2, 3], im: [0.9, 1.1, 1.3], iso_score: [0.7, 0.8, 0.9] },
+      metadata: { ...spectrum.metadata, analyzer: 'orbitrap', activation_type: 'HCD', collision_energy: 28 }
+    }) })
     const chart = await screen.findByRole('img', { name: 'centroid spectrum' })
     vi.spyOn(chart, 'getBoundingClientRect').mockReturnValue({ x: 0, y: 0, width: 820, height: 270, top: 0, right: 820, bottom: 270, left: 0, toJSON: () => ({}) })
-
-    fireEvent.mouseMove(chart, { clientX: 410 })
-
+    fireEvent.pointerMove(chart, { clientX: 410 })
     expect(screen.getByText('orbitrap')).toBeInTheDocument()
-    expect(screen.getByText('HCD')).toBeInTheDocument()
+    expect(screen.getByText('HCD 28')).toBeInTheDocument()
     expect(screen.getByText('2- charge')).toBeInTheDocument()
     expect(screen.getByText(/1.10000/)).toBeInTheDocument()
     expect(screen.getByText(/0.8000 isotope score/)).toBeInTheDocument()
   })
 
-  it('explains when no supported artifact exists', () => {
-    const unsupported = { ...artifact, format: 'Parquet' as const }
-    render(<SpectrumExplorer artifacts={[unsupported]} loadSpectrum={vi.fn()} />)
-    expect(screen.getByText(/No RAW, mzML, MGF, MS2, or MSP artifact/)).toBeInTheDocument()
+  it('says when no file can be viewed', () => {
+    setup({ artifacts: [{ ...artifact, format: 'Parquet' }] })
+    expect(screen.getByText('This run has no file with viewable spectra.')).toBeInTheDocument()
   })
 })

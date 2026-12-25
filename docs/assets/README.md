@@ -1,10 +1,8 @@
 # README screenshots
 
-Captured September 27, 2026 from the Spectarr frontend using the running demo library:
+Captured December 25, 2026 from a temporary Spectarr 0.6.0 instance holding public test files from the mzMLPy and Spxtacular repositories:
 
-- `spectarr-release-project.png`: the demo project's three acquisitions and experiment navigation at 1440 × 850.
-- `spectarr-release-spectra.png`: the Angiotensin CID benchmark, its indexed mzML derivative, chromatogram, and spectrum. The scan maximum is set to 3 through the normal filter control.
-
-These are browser screenshots with live API responses. The frontend preview includes the Spectarr display-name changes. A temporary read-only forwarding session retrieves the backend responses for the preview, without changing their content. The existing server and demo data were not modified.
+- `spectarr-release-project.png`: a project with three imported acquisitions.
+- `spectarr-release-spectra.png`: the spectrum viewer on the ArgC HCD DDA test file.
 
 Older screenshots in this directory belong to their historical review reports and may show the previous interface or display name.

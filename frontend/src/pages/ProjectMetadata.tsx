@@ -1,19 +1,26 @@
-import { AlertTriangle, CheckCircle2, ChevronRight, Download, FileArchive, FileCheck2, FileUp, RefreshCw, Save } from 'lucide-react'
-import { useCallback, useEffect, useRef, useState } from 'react'
-import { Link, NavLink, useParams } from 'react-router-dom'
-import { useAuth } from '../auth/AuthContext'
+import { CheckCircle2, Circle, Download, FileUp, Save } from 'lucide-react'
+import { FormEvent, useCallback, useEffect, useRef, useState } from 'react'
+import { useParams } from 'react-router-dom'
 import { ApiError, api } from '../api/client'
-import { SdrfEditor } from '../components/SdrfEditor'
+import { useAuth } from '../auth/AuthContext'
 import { formatBytes } from '../components/Data'
-import { ApiErrorBanner, EmptyState, LoadingState, PageHeader, Panel } from '../components/Page'
+import { ConfirmDialog } from '../components/Dialog'
+import { ApiErrorBanner, LoadingState, Panel } from '../components/Page'
+import { ProjectHeader } from '../components/ProjectHeader'
+import { SdrfEditor, type SdrfCell } from '../components/SdrfEditor'
+import { sdrfLabel } from '../components/sdrfLabel'
 import type { Project, SdrfDocument, SdrfTemplate, SdrfValidationReport, SubmissionPreview } from '../types'
 
+const MESSAGE_LIMIT = 50
 const lines = (value: unknown): string => Array.isArray(value) ? value.join('\n') : ''
+const text = (value: unknown): string => typeof value === 'string' ? value : ''
 const list = (value: string): string[] => value.split(/\r?\n|,/).map(item => item.trim()).filter(Boolean)
+const reason = (cause: unknown) => cause instanceof Error ? cause.message : 'Something went wrong'
+const plural = (count: number, word: string) => `${count.toLocaleString()} ${word}${count === 1 ? '' : 's'}`
 
 function saveBlob(blob: Blob, filename: string) {
   const url = URL.createObjectURL(blob)
-  const anchor = document.createElement('a')
+  const anchor = window.document.createElement('a')
   anchor.href = url
   anchor.download = filename
   window.document.body.append(anchor)
@@ -21,6 +28,22 @@ function saveBlob(blob: Blob, filename: string) {
   anchor.remove()
   window.setTimeout(() => URL.revokeObjectURL(url), 0)
 }
+
+function detailValues(project: Project) {
+  return {
+    name: project.name,
+    description: project.description ?? '',
+    keywords: lines(project.metadata.keywords),
+    contacts: lines(project.metadata.contacts),
+    publications: lines(project.metadata.publications),
+    funding: lines(project.metadata.funding),
+    license: text(project.metadata.license),
+    repository: text(project.metadata.repository),
+    embargoDate: text(project.metadata.embargo_date)
+  }
+}
+type Details = ReturnType<typeof detailValues>
+const sameDetails = (left: Details, right: Details) => (Object.keys(left) as Array<keyof Details>).every(key => left[key] === right[key])
 
 export function ProjectMetadata() {
   const { projectId = '' } = useParams()
@@ -30,310 +53,335 @@ export function ProjectMetadata() {
 function ProjectMetadataEditor({ projectId }: { projectId: string }) {
   const auth = useAuth()
   const canEdit = auth.user?.role === 'admin' || auth.user?.role === 'operator'
-  const uploadRef = useRef<HTMLInputElement>(null)
   const [project, setProject] = useState<Project>()
+  const [error, setError] = useState('')
+  const [detailsDirty, setDetailsDirty] = useState(false)
+  const [tableDirty, setTableDirty] = useState(false)
   const [document, setDocument] = useState<SdrfDocument>()
-  const [templates, setTemplates] = useState<SdrfTemplate[]>([])
   const [preview, setPreview] = useState<SubmissionPreview>()
-  const [validation, setValidation] = useState<SdrfValidationReport>()
+  const [previewError, setPreviewError] = useState('')
+
+  const load = useCallback(async () => {
+    setError('')
+    try {
+      setProject(await api.project(projectId))
+    } catch (cause) {
+      setError(reason(cause))
+    }
+  }, [projectId])
+  const loadPreview = useCallback(async () => {
+    try {
+      setPreview(await api.submissionPreview(projectId))
+      setPreviewError('')
+    } catch (cause) {
+      setPreviewError(reason(cause))
+    }
+  }, [projectId])
+  useEffect(() => {
+    void load()
+    void loadPreview()
+  }, [load, loadPreview])
+
+  const dirty = detailsDirty || tableDirty
+  useEffect(() => {
+    if (!dirty) return
+    const warn = (event: BeforeUnloadEvent) => event.preventDefault()
+    window.addEventListener('beforeunload', warn)
+    return () => window.removeEventListener('beforeunload', warn)
+  }, [dirty])
+
+  return <>
+    <ProjectHeader projectId={projectId} name={project?.name ?? ''} active="metadata" />
+    {error && <ApiErrorBanner message={error} onRetry={() => void load()} />}
+    {!project && !error && <LoadingState label="Loading metadata" />}
+    {project && <div className="metadata-stack">
+      <ProjectDetails project={project} canEdit={canEdit} onSaved={setProject} onDirty={setDetailsDirty} />
+      <SampleTable project={project} canEdit={canEdit} document={document} setDocument={setDocument} dirty={tableDirty} setDirty={setTableDirty} onChanged={loadPreview} />
+      <Submission project={project} document={document} preview={preview} error={previewError} detailsDirty={detailsDirty} tableDirty={tableDirty} onRetry={() => void loadPreview()} />
+    </div>}
+  </>
+}
+
+function ProjectDetails({ project, canEdit, onSaved, onDirty }: { project: Project, canEdit: boolean, onSaved: (project: Project) => void, onDirty: (dirty: boolean) => void }) {
+  const [saved, setSaved] = useState(() => detailValues(project))
+  const [form, setForm] = useState(saved)
+  const [busy, setBusy] = useState(false)
+  const [done, setDone] = useState(false)
+  const [error, setError] = useState('')
+  const dirty = !sameDetails(form, saved)
+  useEffect(() => onDirty(dirty), [dirty, onDirty])
+
+  const change = (values: Partial<Details>) => {
+    setForm(current => ({ ...current, ...values }))
+    setDone(false)
+  }
+  const save = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    if (busy || !canEdit) return
+    const sent = form
+    setBusy(true)
+    setError('')
+    try {
+      const updated = await api.updateProject(project.id, {
+        name: sent.name.trim(),
+        description: sent.description,
+        metadata: {
+          ...project.metadata,
+          keywords: list(sent.keywords),
+          contacts: list(sent.contacts),
+          publications: list(sent.publications),
+          funding: list(sent.funding),
+          license: sent.license || null,
+          repository: sent.repository || null,
+          embargo_date: sent.embargoDate || null
+        }
+      })
+      const values = detailValues(updated)
+      setSaved(values)
+      // Anything typed while the request was running stays in the form.
+      setForm(current => sameDetails(current, sent) ? values : current)
+      setDone(true)
+      onSaved(updated)
+    } catch (cause) {
+      setError(reason(cause))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return <Panel title="Project details">
+    <form className="metadata-form" onSubmit={event => void save(event)}>
+      <label><span>Project name</span><input name="name" required value={form.name} onChange={event => change({ name: event.target.value })} readOnly={!canEdit} /></label>
+      <label><span>Description</span><textarea name="description" rows={3} value={form.description} onChange={event => change({ description: event.target.value })} readOnly={!canEdit} /></label>
+      <details>
+        <summary>Publication details</summary>
+        <div className="metadata-grid">
+          <label><span>Keywords, one per line</span><textarea name="keywords" rows={3} value={form.keywords} onChange={event => change({ keywords: event.target.value })} readOnly={!canEdit} /></label>
+          <label><span>Contacts, one per line</span><textarea name="contacts" rows={3} value={form.contacts} onChange={event => change({ contacts: event.target.value })} readOnly={!canEdit} /></label>
+          <label><span>Publications or DOIs, one per line</span><textarea name="publications" rows={3} value={form.publications} onChange={event => change({ publications: event.target.value })} readOnly={!canEdit} /></label>
+          <label><span>Funding, one per line</span><textarea name="funding" rows={3} value={form.funding} onChange={event => change({ funding: event.target.value })} readOnly={!canEdit} /></label>
+          <label><span>Repository</span><input name="repository" value={form.repository} onChange={event => change({ repository: event.target.value })} placeholder="PRIDE, MassIVE, Panorama Public" readOnly={!canEdit} /></label>
+          <label><span>License</span><input name="license" value={form.license} onChange={event => change({ license: event.target.value })} placeholder="CC BY 4.0" readOnly={!canEdit} /></label>
+          <label><span>Embargo date</span><input name="embargo" type="date" value={form.embargoDate} onChange={event => change({ embargoDate: event.target.value })} readOnly={!canEdit} /></label>
+        </div>
+      </details>
+      {error && <p className="field-error" role="alert">{error}</p>}
+      {canEdit && <div className="metadata-save">
+        <span role="status">{dirty ? 'Unsaved changes' : done ? 'Saved' : ''}</span>
+        <button type="submit" className="button button-primary" disabled={busy || !dirty || !form.name.trim()}>{busy ? 'Saving' : 'Save details'}</button>
+      </div>}
+    </form>
+  </Panel>
+}
+
+function SampleTable({ project, canEdit, document, setDocument, dirty, setDirty, onChanged }: {
+  project: Project, canEdit: boolean, document?: SdrfDocument, setDocument: React.Dispatch<React.SetStateAction<SdrfDocument | undefined>>
+  dirty: boolean, setDirty: (dirty: boolean) => void, onChanged: () => Promise<void>
+}) {
+  const upload = useRef<HTMLInputElement>(null)
+  const running = useRef(false)
   const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState('')
+  const [templates, setTemplates] = useState<SdrfTemplate[]>([])
+  const [validation, setValidation] = useState<SdrfValidationReport>()
   const [ontology, setOntology] = useState(false)
   const [busy, setBusy] = useState('')
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
-  const [sdrfDirty, setSdrfDirty] = useState(false)
-  const operation = useRef(false)
-  const [metadata, setMetadata] = useState({
-    keywords: '', contacts: '', publications: '', funding: '', license: '', repository: '', embargoDate: ''
-  })
+  const [focus, setFocus] = useState<SdrfCell>()
+  const [version, setVersion] = useState(0)
+  const [replacing, setReplacing] = useState<{ file?: File }>()
 
-  const refreshPreview = useCallback(async () => setPreview(await api.submissionPreview(projectId)), [projectId])
   const load = useCallback(async () => {
     setLoading(true)
-    setError('')
-    setSdrfDirty(false)
+    setLoadError('')
     try {
-      const [projectValue, templateValues, previewValue] = await Promise.all([
-        api.project(projectId), api.sdrfTemplates(), api.submissionPreview(projectId)
-      ])
-      setProject(projectValue)
-      setTemplates(templateValues)
-      setPreview(previewValue)
-      setMetadata({
-        keywords: lines(projectValue.metadata.keywords),
-        contacts: lines(projectValue.metadata.contacts),
-        publications: lines(projectValue.metadata.publications),
-        funding: lines(projectValue.metadata.funding),
-        license: typeof projectValue.metadata.license === 'string' ? projectValue.metadata.license : '',
-        repository: typeof projectValue.metadata.repository === 'string' ? projectValue.metadata.repository : '',
-        embargoDate: typeof projectValue.metadata.embargo_date === 'string' ? projectValue.metadata.embargo_date : ''
-      })
-      try {
-        const sdrf = await api.projectSdrf(projectId)
-        setDocument(sdrf)
-        setValidation(sdrf.validationReport)
-      } catch (cause) {
-        if (!(cause instanceof ApiError) || cause.status !== 404) throw cause
-        setDocument(undefined)
-      }
+      const value = await api.projectSdrf(project.id)
+      setDocument(value)
+      setValidation(value.validationReport)
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'Unable to load project metadata')
+      if (!(cause instanceof ApiError) || cause.status !== 404) setLoadError(reason(cause))
     } finally {
       setLoading(false)
     }
-  }, [projectId])
-
+  }, [project.id, setDocument])
   useEffect(() => {
-    setProject(undefined)
-    setDocument(undefined)
-    setValidation(undefined)
     void load()
+    api.sdrfTemplates().then(setTemplates).catch(() => setTemplates([]))
   }, [load])
 
-  const perform = async (label: string, action: () => Promise<void>) => {
-    if (operation.current) return
-    operation.current = true
+  // Only one table operation runs at a time. Rejects so that a dialog can show the error itself.
+  const exclusive = async (label: string, work: () => Promise<string>) => {
+    if (running.current) return
+    running.current = true
     setBusy(label)
     setError('')
     setNotice('')
     try {
-      await action()
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : `${label} failed`)
+      setNotice(await work())
     } finally {
-      operation.current = false
+      running.current = false
       setBusy('')
     }
   }
-
-  const saveProject = () => perform('Saving project metadata', async () => {
-    if (!project) return
-    const updated = await api.updateProject(projectId, {
-      name: project.name,
-      description: project.description ?? '',
-      metadata: {
-        ...project.metadata,
-        keywords: list(metadata.keywords),
-        contacts: list(metadata.contacts),
-        publications: list(metadata.publications),
-        funding: list(metadata.funding),
-        license: metadata.license || null,
-        repository: metadata.repository || null,
-        embargo_date: metadata.embargoDate || null
-      }
-    })
-    setProject(updated)
-    setNotice('Project metadata saved')
-  })
-
-  const generate = () => perform('Generating SDRF', async () => {
-    const value = await api.generateProjectSdrf(projectId)
-    setDocument(value)
-    setSdrfDirty(false)
-    setValidation(undefined)
-    await refreshPreview()
-    setNotice(`Generated ${value.rows.length} SDRF rows from the project`)
-  })
-
-  const saveSdrf = () => perform('Saving SDRF', async () => {
-    if (!document) return
-    const value = await api.saveProjectSdrf(projectId, document)
-    setDocument(value)
-    setSdrfDirty(false)
-    setValidation(undefined)
-    await refreshPreview()
-    setNotice(`Saved SDRF revision ${value.revision}`)
-  })
-
-  const ensureSaved = async () => {
-    if (!document || !sdrfDirty) return
-    const saved = await api.saveProjectSdrf(projectId, document)
-    setDocument(saved)
-    setSdrfDirty(false)
-    setValidation(undefined)
+  const perform = (label: string, work: () => Promise<string>) => {
+    exclusive(label, work).catch(cause => setError(reason(cause)))
   }
 
-  const validate = () => perform('Validating SDRF', async () => {
-    await ensureSaved()
-    const report = await api.validateProjectSdrf(projectId, ontology)
+  const saveTable = async () => {
+    if (!document || !dirty) return
+    setDocument(await api.saveProjectSdrf(project.id, document))
+    setDirty(false)
+  }
+  const replace = (file?: File) => exclusive(file ? 'Importing' : 'Generating', async () => {
+    const value = file ? await api.importProjectSdrf(project.id, file) : await api.generateProjectSdrf(project.id)
+    setDocument(value)
+    setDirty(false)
+    setValidation(undefined)
+    setFocus(undefined)
+    setVersion(current => current + 1)
+    await onChanged()
+    return `${plural(value.rows.length, 'row')} ${file ? 'imported' : 'generated'}`
+  })
+  const requestReplace = (file?: File) => {
+    if (document) setReplacing({ file })
+    else replace(file).catch(cause => setError(reason(cause)))
+  }
+  const save = () => perform('Saving', async () => {
+    await saveTable()
+    await onChanged()
+    return 'Sample table saved'
+  })
+  const validate = () => perform('Validating', async () => {
+    await saveTable()
+    const report = await api.validateProjectSdrf(project.id, ontology)
     setValidation(report)
-    setDocument(current => current ? { ...current, status: report.valid ? 'valid' : 'invalid', validationReport: report } : current)
-    await refreshPreview()
-    setNotice(report.valid ? 'SDRF validation passed' : `Validation found ${report.errorCount} errors`)
+    setDocument(current => current && { ...current, status: report.valid ? 'valid' : 'invalid', validationReport: report })
+    await onChanged()
+    return report.valid ? 'SDRF validation passed' : ''
+  })
+  const exportTable = () => perform('Exporting', async () => {
+    const changed = dirty
+    await saveTable()
+    saveBlob(await api.downloadProjectSdrf(project.id), document?.sourceFilename ?? `${project.name}.sdrf.tsv`)
+    if (changed) await onChanged()
+    return ''
   })
 
-  const importFile = (file?: File) => {
-    if (!file) return
-    void perform('Importing SDRF', async () => {
-      const value = await api.importProjectSdrf(projectId, file)
-      setDocument(value)
-      setSdrfDirty(false)
-      setValidation(undefined)
-      await refreshPreview()
-      setNotice(`Imported ${value.rows.length} SDRF rows and synchronized mapped samples`)
-    })
-  }
-
-  const updateDraft = (edit: (current: SdrfDocument | undefined) => SdrfDocument | undefined) => {
-    setDocument(edit)
-    setSdrfDirty(true)
-    setValidation(undefined)
+  const updateDraft = (change: (current: SdrfDocument) => SdrfDocument) => {
+    setDocument(current => current && { ...change(current), status: 'draft' })
+    setDirty(true)
     setNotice('')
   }
-
-  const editCell = (rowIndex: number, columnIndex: number, value: string) => updateDraft(current => {
-    if (!current) return current
-    return {
-      ...current,
-      status: 'draft',
-      rows: current.rows.map((row, index) => index === rowIndex
-        ? { ...row, values: row.values.map((cell, position) => position === columnIndex ? value : cell) }
-        : row)
-    }
-  })
-
-  const editColumn = (columnIndex: number, value: string) => updateDraft(current => current ? {
-    ...current,
-    status: 'draft',
-    columns: current.columns.map((column, index) => index === columnIndex ? value : column)
-  } : current)
-
-  const addColumn = () => {
-    const name = window.prompt('SDRF column name, for example factor value[condition]')?.trim()
-    if (!name) return
-    updateDraft(current => current ? {
-      ...current,
-      status: 'draft',
-      columns: [...current.columns, name],
-      rows: current.rows.map(row => ({ ...row, values: [...row.values, 'not available'] }))
-    } : current)
+  // Adding, removing or renaming moves the positions that validation messages point to.
+  const updateShape = (change: (current: SdrfDocument) => SdrfDocument) => {
+    updateDraft(change)
+    setValidation(undefined)
   }
+  const editCell = (rowIndex: number, columnIndex: number, value: string) => {
+    updateDraft(current => ({
+      ...current,
+      rows: current.rows.map((row, index) => index === rowIndex ? { ...row, values: row.values.map((cell, position) => position === columnIndex ? value : cell) } : row)
+    }))
+    setValidation(current => {
+      const messages = current?.messages.filter(message => message.row !== rowIndex || message.column !== columnIndex) ?? []
+      return current && !current.valid && messages.length ? { ...current, messages } : undefined
+    })
+  }
+  const toggleTemplate = (name: string) => updateShape(current => ({
+    ...current, templates: current.templates.includes(name) ? current.templates.filter(value => value !== name) : [...current.templates, name]
+  }))
 
-  const removeColumn = (columnIndex: number) => updateDraft(current => current ? {
-    ...current,
-    status: 'draft',
-    columns: current.columns.filter((_, index) => index !== columnIndex),
-    rows: current.rows.map(row => ({ ...row, values: row.values.filter((_, index) => index !== columnIndex) }))
-  } : current)
+  const messages = [...(validation?.messages ?? [])].sort((left, right) => Number(right.severity === 'error') - Number(left.severity === 'error'))
+  const errors = messages.filter(message => message.severity === 'error').length
+  const state = !document ? '' : dirty ? 'Unsaved changes' : document.status === 'valid' ? 'Valid' : document.status === 'invalid' ? 'Has errors' : 'Not validated'
+  const locked = Boolean(busy)
 
-  const addRow = () => updateDraft(current => current ? {
-    ...current,
-    status: 'draft',
-    rows: [...current.rows, { position: current.rows.length, values: current.columns.map(() => 'not available') }]
-  } : current)
-
-  const removeRow = (rowIndex: number) => updateDraft(current => current ? {
-    ...current,
-    status: 'draft',
-    rows: current.rows.filter((_, index) => index !== rowIndex).map((row, position) => ({ ...row, position }))
-  } : current)
-
-  const toggleTemplate = (template: SdrfTemplate) => updateDraft(current => {
-    if (!current) return current
-    const name = `${template.name} ${template.version}`
-    const selected = current.templates.includes(name)
-    return { ...current, status: 'draft', templates: selected ? current.templates.filter(value => value !== name) : [...current.templates, name] }
-  })
-
-  const exportSdrf = () => perform('Exporting SDRF', async () => {
-    await ensureSaved()
-    saveBlob(await api.downloadProjectSdrf(projectId), document?.sourceFilename ?? `${project?.name ?? 'project'}.sdrf.tsv`)
-  })
-  const exportSubmission = () => perform('Building repository package', async () => {
-    await ensureSaved()
-    saveBlob(await api.downloadSubmission(projectId), `${project?.name ?? 'project'}-repository-submission.zip`)
-  })
-
-  if (loading && !project) return <>
-    <nav className="breadcrumb" aria-label="Breadcrumb"><Link to="/projects">Projects</Link><ChevronRight size={13} /><span>Loading metadata</span></nav>
-    <PageHeader eyebrow="Project metadata" title="Loading project metadata" description="Fetching project details, SDRF, and repository readiness." />
-    <nav className="section-tabs" aria-label="Project sections">
-      <NavLink to={`/projects/${projectId}/runs`}>Runs</NavLink>
-      <NavLink to={`/projects/${projectId}/metadata`} className="active">Metadata and SDRF</NavLink>
-      <NavLink to={`/projects/${projectId}/external`}>External files</NavLink>
-    </nav>
-    <LoadingState label="Loading project metadata" />
-  </>
-
-  if (!project) return <>
-    <nav className="breadcrumb" aria-label="Breadcrumb"><Link to="/projects">Projects</Link><ChevronRight size={13} /><span>Metadata unavailable</span></nav>
-    <PageHeader eyebrow="Project metadata" title="Project metadata unavailable" description="Spectarr could not load this project or its repository metadata." />
-    {error && <ApiErrorBanner message={error} onRetry={() => void load()} />}
-  </>
-
-  return <>
-    <nav className="breadcrumb" aria-label="Breadcrumb"><Link to="/projects">Projects</Link><ChevronRight size={13} /><span>{project?.name ?? 'Project'}</span></nav>
-    <PageHeader eyebrow="Project metadata" title={project?.name ?? 'SDRF'} description="Review samples, edit their metadata, and prepare a repository submission." actions={<>
-      <button className="button button-primary" disabled={!canEdit || !project || Boolean(busy)} onClick={() => void saveProject()}><Save size={16} /> Save project</button>
-    </>} />
-    <nav className="section-tabs" aria-label="Project sections">
-      <NavLink to={`/projects/${projectId}/runs`}>Runs</NavLink>
-      <NavLink to={`/projects/${projectId}/metadata`} className="active">Metadata and SDRF</NavLink>
-      <NavLink to={`/projects/${projectId}/external`}>External files</NavLink>
-    </nav>
-    {error && <ApiErrorBanner message={error} onRetry={() => void load()} />}
-    {notice && <div className="message-banner metadata-success" role="status"><div><CheckCircle2 size={17} /><span>{notice}</span></div></div>}
-
-    <details className="metadata-disclosure project-details"><summary>Project and submission details <span>Description, contacts, publications, and repository</span></summary>
-    <Panel title="Project and submission details" subtitle="These fields stay with the project and are included in the repository package manifest.">
-      <fieldset className="metadata-form-grid form-fields" disabled={!canEdit || Boolean(busy)}>
-        <label><span>Project name</span><input value={project?.name ?? ''} onChange={event => setProject(current => current ? { ...current, name: event.target.value } : current)} /></label>
-        <label><span>Repository target</span><input value={metadata.repository} placeholder="PRIDE, MassIVE, Panorama Public" onChange={event => setMetadata(current => ({ ...current, repository: event.target.value }))} /></label>
-        <label className="metadata-wide"><span>Description</span><textarea value={project?.description ?? ''} onChange={event => setProject(current => current ? { ...current, description: event.target.value } : current)} /></label>
-        <label><span>Keywords, one per line</span><textarea value={metadata.keywords} onChange={event => setMetadata(current => ({ ...current, keywords: event.target.value }))} /></label>
-        <label><span>Contacts, one per line</span><textarea value={metadata.contacts} onChange={event => setMetadata(current => ({ ...current, contacts: event.target.value }))} /></label>
-        <label><span>Publications or DOIs</span><textarea value={metadata.publications} onChange={event => setMetadata(current => ({ ...current, publications: event.target.value }))} /></label>
-        <label><span>Funding identifiers</span><textarea value={metadata.funding} onChange={event => setMetadata(current => ({ ...current, funding: event.target.value }))} /></label>
-        <label><span>License</span><input value={metadata.license} placeholder="CC BY 4.0" onChange={event => setMetadata(current => ({ ...current, license: event.target.value }))} /></label>
-        <label><span>Embargo date</span><input type="date" value={metadata.embargoDate} onChange={event => setMetadata(current => ({ ...current, embargoDate: event.target.value }))} /></label>
-      </fieldset>
-    </Panel>
-
-    </details>
-
-    <Panel title="SDRF metadata" subtitle="One row represents one sample linked to one assay and primary data file." className="sdrf-panel" actions={<div className="sdrf-actions">
-      <input ref={uploadRef} type="file" accept=".tsv,.txt,text/tab-separated-values" hidden onChange={event => {
-        importFile(event.target.files?.[0])
-        event.target.value = ''
-      }} />
-      <button className="button button-secondary button-small" disabled={!canEdit || Boolean(busy)} onClick={() => uploadRef.current?.click()}><FileUp size={14} /> Import TSV</button>
-      <button className="button button-secondary button-small" disabled={!canEdit || Boolean(busy)} onClick={() => void generate()}><RefreshCw size={14} /> Generate from project</button>
-      {document && <button className="button button-primary button-small" disabled={!canEdit || Boolean(busy)} onClick={() => void saveSdrf()}><Save size={14} /> Save table</button>}
-    </div>}>
-      <div>
-      {sdrfDirty && <p className="repository-copy" role="status">Unsaved table edits will be saved before validation or export.</p>}
-      {!document ? <EmptyState title="No SDRF document yet" description="Generate one from current runs and extracted metadata, or import an existing SDRF TSV file." action="Generate SDRF" onAction={canEdit && !busy ? () => void generate() : undefined} /> : <>
-        <div className="sdrf-summary">
-          <span className={`sdrf-state sdrf-${document.status}`}>{document.status}</span>
-          <span>Revision {document.revision}</span>
-          <span>{document.rows.length} rows</span>
-          <span>{document.columns.length} columns</span>
-          <span>{document.specificationVersion}</span>
-        </div>
-        <details className="metadata-disclosure"><summary>Validation templates <span>{document.templates.join(", ") || "None selected"}</span></summary><fieldset className="template-picker form-fields" disabled={!canEdit || Boolean(busy)}>
-          <div>{templates.map(template => {
-            const value = `${template.name} ${template.version}`
-            return <label key={value}><input type="checkbox" checked={document.templates.includes(value)} onChange={() => toggleTemplate(template)} />{template.name}<small>{template.kind}</small></label>
-          })}</div>
-        </fieldset></details>
-        <SdrfEditor document={document} validation={validation} disabled={!canEdit || Boolean(busy)} editCell={editCell} editColumn={editColumn} addColumn={addColumn} removeColumn={removeColumn} addRow={addRow} removeRow={removeRow} />
-      </>}
-      </div>
-    </Panel>
-
-    {document && <div className="sdrf-bottom-grid">
-      <Panel title="Validation" subtitle="Run local structural checks and the official PSI SDRF validator.">
-        <div className="validation-controls"><label><input type="checkbox" checked={ontology} onChange={event => setOntology(event.target.checked)} /> Validate ontology terms</label><button className="button button-primary" disabled={!canEdit || Boolean(busy)} onClick={() => void validate()}><FileCheck2 size={16} /> Validate now</button></div>
-        {!validation ? <p className="panel-placeholder">This revision has not been validated.</p> : <div className="validation-result">
-          <div className={validation.valid ? 'validation-pass' : 'validation-fail'}>{validation.valid ? <CheckCircle2 size={18} /> : <AlertTriangle size={18} />}<strong>{validation.valid ? 'Valid SDRF' : `${validation.errorCount} validation errors`}</strong><span>{validation.warningCount} warnings, {validation.engine}</span></div>
-          {validation.messages.length > 0 && <ul>{validation.messages.map((message, index) => <li key={`${message.code}-${index}`} className={`validation-${message.severity}`}><strong>{message.code}</strong><span>{message.message}</span>{message.row !== undefined && <small>Row {message.row + 1}{message.column !== undefined ? `, column ${message.column + 1}` : ''}</small>}</li>)}</ul>}
+  return <Panel title="Samples">
+    <div className="sdrf-panel-body">
+      {(document || !loading) && !loadError && <div className="sdrf-commands">
+        {document && <span className="sdrf-summary-line"><span>{plural(document.rows.length, 'row')}</span><strong className={dirty ? 'is-unsaved' : document.status === 'invalid' ? 'is-invalid' : ''}>{state}</strong></span>}
+        {canEdit && <div className="sdrf-command-group">
+          <input name="sdrf" ref={upload} type="file" accept=".tsv,.txt,text/tab-separated-values" aria-label="SDRF file" hidden onChange={event => {
+            const file = event.target.files?.[0]
+            event.target.value = ''
+            if (file) requestReplace(file)
+          }} />
+          <button className="button button-secondary" onClick={() => upload.current?.click()} disabled={locked}><FileUp size={15} /> Import SDRF</button>
+          <button className="button button-secondary" onClick={() => requestReplace()} disabled={locked}>Generate from runs</button>
         </div>}
-      </Panel>
-      <Panel title="Repository package" subtitle="Download the SDRF, source files, derivatives, checksums, and project manifest.">
-        <div className="submission-summary"><div><strong>{preview?.sourceCount ?? 0}</strong><span>source files</span></div><div><strong>{preview?.derivativeCount ?? 0}</strong><span>derived files</span></div><div><strong>{formatBytes(preview?.totalBytes ?? 0)}</strong><span>package data</span></div><div><strong>{preview?.mappedRows ?? 0}</strong><span>mapped rows</span></div></div>
-        {preview && preview.unmappedRows > 0 && <p className="submission-warning"><AlertTriangle size={14} /> {preview.unmappedRows} SDRF rows are not mapped to stored primary files.</p>}
-        <div className="submission-actions"><button className="button button-secondary" disabled={Boolean(busy)} onClick={() => void exportSdrf()}><Download size={16} /> Export SDRF</button><button className="button button-primary" disabled={sdrfDirty || !preview?.ready || Boolean(busy)} title={!sdrfDirty && preview?.ready ? '' : 'Validate the SDRF and add at least one source file first'} onClick={() => void exportSubmission()}><FileArchive size={16} /> Download package</button></div>
-      </Panel>
-    </div>}
-  </>
+        {document && <div className="sdrf-command-group">
+          {canEdit && <button className="button button-secondary" onClick={validate} disabled={locked}>Validate</button>}
+          <button className="button button-secondary" onClick={exportTable} disabled={locked}><Download size={15} /> Export</button>
+          {canEdit && <button className="button button-primary" onClick={save} disabled={locked || !dirty}><Save size={15} /> Save table</button>}
+        </div>}
+      </div>}
+      <p className="sdrf-notice" role="status">{busy || notice}</p>
+      {error && <p className="field-error" role="alert">{error}</p>}
+      {loadError && <ApiErrorBanner message={loadError} onRetry={() => void load()} />}
+      {loading && !document && <LoadingState label="Loading samples" />}
+      {!loading && !loadError && !document && <p className="import-none">No sample table yet</p>}
+      {document && <>
+        {messages.length > 0 && <section className="sdrf-problems" aria-label="Validation messages">
+          <h3>{[errors > 0 && plural(errors, 'error'), messages.length > errors && plural(messages.length - errors, 'warning')].filter(Boolean).join(', ')}{document.status === 'draft' && ' at the last check'}</h3>
+          <ul>{messages.slice(0, MESSAGE_LIMIT).map((message, index) => {
+            const column = message.column === undefined ? undefined : document.columns[message.column]
+            const place = [message.row !== undefined && `Row ${message.row + 1}`, column && sdrfLabel(column)].filter(Boolean).join(', ')
+            return <li key={index} className={message.severity === 'error' ? 'is-error' : ''}>{message.row === undefined
+              ? <span>{place && <strong>{place}</strong>} {message.message}</span>
+              : <button type="button" onClick={() => setFocus({ row: message.row ?? 0, column: message.column })}><strong>{place}</strong> {message.message}</button>}</li>
+          })}</ul>
+          {messages.length > MESSAGE_LIMIT && <p>{(messages.length - MESSAGE_LIMIT).toLocaleString()} more</p>}
+        </section>}
+        <SdrfEditor key={version} document={document} validation={validation} readOnly={!canEdit} disabled={locked} focus={focus} editCell={editCell}
+          editColumn={(column, value) => updateShape(current => ({ ...current, columns: current.columns.map((name, index) => index === column ? value : name) }))}
+          addColumn={name => updateShape(current => ({ ...current, columns: [...current.columns, name], rows: current.rows.map(row => ({ ...row, values: [...row.values, 'not available'] })) }))}
+          removeColumn={column => updateShape(current => ({ ...current, columns: current.columns.filter((_, index) => index !== column), rows: current.rows.map(row => ({ ...row, values: row.values.filter((_, index) => index !== column) })) }))}
+          addRow={() => updateShape(current => ({ ...current, rows: [...current.rows, { position: current.rows.length, values: current.columns.map(() => 'not available') }] }))}
+          removeRow={row => updateShape(current => ({ ...current, rows: current.rows.filter((_, index) => index !== row).map((value, position) => ({ ...value, position })) }))} />
+        {canEdit && <details className="sdrf-options"><summary>Validation options</summary>
+          <fieldset disabled={locked}><legend>Templates</legend>{templates.map(template => {
+            const name = `${template.name} ${template.version}`
+            return <label key={name} className="check-field"><input name={name} type="checkbox" checked={document.templates.includes(name)} onChange={() => toggleTemplate(name)} /><span>{template.name}</span></label>
+          })}</fieldset>
+          <label className="check-field"><input name="ontology" type="checkbox" checked={ontology} onChange={event => setOntology(event.target.checked)} /><span>Check ontology terms</span></label>
+        </details>}
+      </>}
+    </div>
+    {replacing && <ConfirmDialog title="Replace the sample table?" message={`The ${plural(document?.rows.length ?? 0, 'row')} in ${project.name} will be replaced by ${replacing.file ? replacing.file.name : 'rows generated from its runs'}.`} action="Replace table" onConfirm={() => replace(replacing.file)} onClose={() => setReplacing(undefined)} />}
+  </Panel>
+}
+
+function Submission({ project, document, preview, error, detailsDirty, tableDirty, onRetry }: {
+  project: Project, document?: SdrfDocument, preview?: SubmissionPreview, error: string, detailsDirty: boolean, tableDirty: boolean, onRetry: () => void
+}) {
+  const [busy, setBusy] = useState(false)
+  const [failure, setFailure] = useState('')
+  const download = async () => {
+    setBusy(true)
+    setFailure('')
+    try {
+      saveBlob(await api.downloadSubmission(project.id), `${project.name}-repository-submission.zip`)
+    } catch (cause) {
+      setFailure(reason(cause))
+    } finally {
+      setBusy(false)
+    }
+  }
+  if (error) return <Panel title="Submission"><div className="submission-body"><ApiErrorBanner message={error} onRetry={onRetry} /></div></Panel>
+  if (!preview) return null
+  const saved = !detailsDirty && !tableDirty
+  const checks = [
+    { done: preview.sourceCount > 0, label: preview.sourceCount > 0 ? `${plural(preview.sourceCount, 'source file')}${preview.derivativeCount ? `, ${plural(preview.derivativeCount, 'converted file')}` : ''}, ${formatBytes(preview.totalBytes)}` : 'Add a source file' },
+    { done: document?.status === 'valid', label: document?.status === 'valid' ? 'Sample table is valid' : document ? 'Validate the sample table' : 'Add a sample table' }
+  ]
+  if (document) checks.push({ done: preview.unmappedRows === 0, label: preview.unmappedRows === 0 ? 'Every row is linked to a file' : `${plural(preview.unmappedRows, 'row')} not linked to a file` })
+  if (!saved) checks.push({ done: false, label: 'Save your changes' })
+  return <Panel title="Submission">
+    <div className="submission-body">
+      <ul className="submission-checks">{checks.map(check => <li key={check.label} className={check.done ? 'is-done' : ''}>{check.done ? <CheckCircle2 size={17} aria-label="Done" /> : <Circle size={17} aria-label="To do" />}<span>{check.label}</span></li>)}</ul>
+      {failure && <p className="field-error" role="alert">{failure}</p>}
+      <button className="button button-primary" onClick={() => void download()} disabled={busy || !saved || !preview.ready}><Download size={15} /> {busy ? 'Preparing package' : 'Download package'}</button>
+    </div>
+  </Panel>
 }

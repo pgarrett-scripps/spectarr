@@ -1,3 +1,4 @@
+import { importKey } from '../components/importKey'
 import { request } from './client'
 
 export interface ExternalRoot {
@@ -60,7 +61,7 @@ export const externalApi = {
   queue: async (rootId: string, kind: string, fields = {}) => {
     const body = JSON.stringify({ kind, ...fields })
     const identity = rootId + body
-    const key = retryKeys.get(identity) ?? crypto.randomUUID()
+    const key = retryKeys.get(identity) ?? importKey()
     retryKeys.set(identity, key)
     const result = await request(`/external-roots/${rootId}/tasks`, { method: 'POST', body, headers: { 'Idempotency-Key': key } })
     retryKeys.delete(identity)

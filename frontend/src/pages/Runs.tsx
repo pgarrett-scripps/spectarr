@@ -1,36 +1,46 @@
-import { ChevronRight, Download, FlaskConical, FolderInput, ListTree, Plus, Search } from 'lucide-react'
-import { useEffect, useState } from 'react'
-import { Link, NavLink, useNavigate, useParams, useSearchParams } from 'react-router-dom'
+import { Download, FileOutput, FolderInput, Plus, Search, Trash2 } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { api, type RunPage } from '../api/client'
 import { useResource } from '../api/useResource'
 import { useAuth } from '../auth/AuthContext'
+import { ConvertDialog, type ConvertScope } from '../components/ConvertDialog'
 import { formatBytes, formatRelativeDate, RunStatusBadge } from '../components/Data'
-import { ManageExperimentsDialog } from '../components/ManageExperimentsDialog'
+import { DeleteExperimentDialog } from '../components/DeleteExperimentDialog'
 import { MoveRunsDialog } from '../components/MoveRunsDialog'
-import { ApiErrorBanner, EmptyState, LoadingState, PageHeader, Panel } from '../components/Page'
-import { ProcessDialog } from '../components/ProcessDialog'
-import { importRunPath, projectRunsPath, runPath } from '../navigation'
+import { ApiErrorBanner, EmptyState, LoadingState, PageHeader } from '../components/Page'
+import { Pager } from '../components/Pager'
+import { ProjectHeader } from '../components/ProjectHeader'
+import { importRunPath, runPath } from '../navigation'
 import type { Project } from '../types'
+
+const PAGE_SIZE = 50
 
 export function Runs({ inbox = false }: { inbox?: boolean }) {
   const { projectId = '' } = useParams()
+  // Each list keeps its own search, page and selection.
+  return <RunList key={inbox ? 'inbox' : projectId} projectId={projectId} inbox={inbox} />
+}
+
+function RunList({ projectId, inbox }: { projectId: string, inbox: boolean }) {
   const project = useResource<Project | null>(() => projectId ? api.project(projectId) : Promise.resolve(null), null, projectId, `project:${projectId}`)
   const experiments = useResource(() => projectId ? api.experiments(projectId) : Promise.resolve([]), [], projectId, `experiments:${projectId}`)
   const auth = useAuth()
+  const canEdit = auth.user?.role === 'admin' || auth.user?.role === 'operator'
   const navigate = useNavigate()
   const [searchParams, setSearchParams] = useSearchParams()
-  const [query, setQuery] = useState(searchParams.get('q') ?? '')
+  const query = searchParams.get('q') ?? ''
+  const experimentId = projectId ? searchParams.get('experiment') ?? '' : ''
+  const [draft, setDraft] = useState(query)
+  const [offset, setOffset] = useState(0)
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [moving, setMoving] = useState<string[] | null>(null)
-  const [processing, setProcessing] = useState<{ projectId?: string, runIds?: string[] } | null>(null)
-  const [managingExperiments, setManagingExperiments] = useState(false)
-  const canMove = auth.user?.role === 'admin' || auth.user?.role === 'operator'
-  const canProcess = !inbox && canMove
-  const experimentId = projectId ? searchParams.get('experiment') ?? '' : ''
-  const [offset, setOffset] = useState(0)
+  const [converting, setConverting] = useState<ConvertScope | null>(null)
+  const [deleting, setDeleting] = useState(false)
   const [exporting, setExporting] = useState(false)
   const [exportError, setExportError] = useState<string | null>(null)
-  const filters = { projectId, experimentId, query: query.trim(), assignmentStatus: inbox ? 'needs_assignment' : undefined }
+
+  const filters = { projectId, experimentId, query, assignmentStatus: inbox ? 'needs_assignment' : undefined }
   const filterKey = JSON.stringify(filters)
   const [lastFilterKey, setLastFilterKey] = useState(filterKey)
   if (lastFilterKey !== filterKey) {
@@ -38,59 +48,78 @@ export function Runs({ inbox = false }: { inbox?: boolean }) {
     setOffset(0)
     setSelected(new Set())
   }
-  const resource = useResource<RunPage>(
-    () => api.runPage({ ...filters, offset, limit: 50 }),
-    { items: [], total: 0, nextOffset: null, experimentCounts: {} },
+  const resource = useResource<RunPage | null>(
+    () => api.runPage({ ...filters, offset, limit: PAGE_SIZE }),
+    null,
     `${filterKey}:${offset}`,
     `runs:${filterKey}:${offset}`
   )
+  // Keep the last rows on screen while the next result loads.
+  const shown = useRef<RunPage | null>(null)
+  if (resource.data) shown.current = resource.data
+  const page = resource.data ?? shown.current
+  const refresh = useRef(resource.refresh)
+  refresh.current = resource.refresh
 
-  useEffect(() => setQuery(searchParams.get('q') ?? ''), [searchParams])
-
-  const visibleRuns = resource.data.items
-  const selectedVisible = visibleRuns.filter(run => selected.has(run.id))
-  const selectedExperiment = experiments.data.find(experiment => experiment.id === experimentId)
-  const initialLoading = Boolean(projectId && ((project.loading && !project.data) || (experiments.loading && experiments.data.length === 0)))
-  const hasFilters = Boolean(query.trim() || experimentId)
-
-  useEffect(() => {
-    if (!resource.loading && !resource.error && offset > 0 && offset >= resource.data.total) {
-      setOffset(Math.max(0, Math.ceil(resource.data.total / 50) - 1) * 50)
-      setSelected(new Set())
-    }
-  }, [offset, resource.data.total, resource.error, resource.loading])
-
-
-  useEffect(() => {
-    if (experiments.loading || !experimentId || selectedExperiment) return
+  const setParameter = useRef<(name: string, value: string) => void>(() => undefined)
+  setParameter.current = (name, value) => {
     const next = new URLSearchParams(searchParams)
-    next.delete('experiment')
+    if (value) next.set(name, value)
+    else next.delete(name)
     setSearchParams(next, { replace: true })
-  }, [experimentId, experiments.loading, searchParams, selectedExperiment, setSearchParams])
-
-  const chooseExperiment = (id: string) => {
-    const next = new URLSearchParams(searchParams)
-    if (id) next.set('experiment', id)
-    else next.delete('experiment')
-    setSearchParams(next, { replace: true })
-    setSelected(new Set())
   }
 
+  // Typing updates the address after a pause; the global search updates this field.
+  const written = useRef(query)
+  useEffect(() => {
+    if (query !== written.current) setDraft(query)
+    written.current = query
+  }, [query])
+  useEffect(() => {
+    const value = draft.trim()
+    if (value === written.current) return
+    const timer = window.setTimeout(() => {
+      written.current = value
+      setParameter.current('q', value)
+    }, 250)
+    return () => window.clearTimeout(timer)
+  }, [draft])
+
+  const runs = page?.items ?? []
+  const processing = runs.some(run => run.status === 'processing')
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      if (!document.hidden) refresh.current()
+    }, processing ? 5000 : 30000)
+    return () => window.clearInterval(timer)
+  }, [processing])
+
+  useEffect(() => {
+    if (resource.data && resource.data.items.length === 0 && offset > 0) setOffset(0)
+  }, [resource.data, offset])
+
+  const experiment = experiments.data.find(item => item.id === experimentId)
+  useEffect(() => {
+    if (experimentId && !experiments.loading && !experiments.error && !experiment) setParameter.current('experiment', '')
+  }, [experiment, experimentId, experiments.error, experiments.loading])
+
+  const selectedRuns = runs.filter(run => selected.has(run.id))
+  const showInstrument = runs.some(run => run.instrument !== 'Unknown')
+  const showGroup = !projectId || (experiments.data.length > 1 && !experimentId)
+  const hasFilters = Boolean(query || experimentId)
   const clearFilters = () => {
-    const next = new URLSearchParams(searchParams)
-    next.delete('experiment')
-    next.delete('q')
-    setSearchParams(next, { replace: true })
-    setQuery('')
-    setSelected(new Set())
+    written.current = ''
+    setDraft('')
+    setSearchParams({}, { replace: true })
   }
-
   const toggle = (id: string) => setSelected(current => {
     const next = new Set(current)
-    if (next.has(id)) next.delete(id)
-    else next.add(id)
+    if (!next.delete(id)) next.add(id)
     return next
   })
+  const convertAll = () => setConverting(experiment
+    ? { scopeType: 'experiments', scopeIds: [experiment.id], label: `All runs in ${experiment.name}` }
+    : { scopeType: 'project', scopeIds: [projectId], label: `All runs in ${project.data?.name ?? 'this project'}` })
 
   const exportCsv = async () => {
     setExporting(true)
@@ -118,77 +147,74 @@ export function Runs({ inbox = false }: { inbox?: boolean }) {
     }
   }
 
-  const title = inbox ? 'Instrument Inbox' : projectId ? project.data?.name ?? 'Project runs' : 'All runs'
-  const description = inbox
-    ? 'Review automatic instrument uploads and assign them to scientific experiments.'
-    : projectId
-      ? project.data?.description || 'Browse and manage every run in this project.'
-      : 'Search acquisitions across every project.'
+  const importLink = !inbox && canEdit ? <Link className="button button-primary" to={importRunPath(projectId || undefined)}><Plus size={16} /> Import runs</Link> : undefined
 
   return <>
-    {projectId && <nav className="breadcrumb" aria-label="Breadcrumb"><Link to="/projects">Projects</Link><ChevronRight size={13} /><span>{project.data?.name ?? 'Project'}</span></nav>}
-    <PageHeader title={title} description={description} actions={<>
-      {auth.user?.role === 'admin' && projectId && <button className="button button-secondary" onClick={() => setManagingExperiments(true)}><ListTree size={16} /> Manage experiments</button>}
-      {canProcess && projectId && <button className="button button-secondary" onClick={() => setProcessing({ projectId })}><FlaskConical size={16} /> Process project</button>}
-      {!inbox && visibleRuns.length > 0 && <button className="button button-secondary" disabled={exporting} onClick={() => void exportCsv()}><Download size={16} /> {exporting ? 'Exporting' : 'Export CSV'}</button>}
-      {!inbox && canMove && <Link className="button button-primary" to={importRunPath(projectId || undefined)}><Plus size={16} /> Import run</Link>}
-    </>} />
-    {projectId && <nav className="section-tabs" aria-label="Project sections">
-      <NavLink to={projectRunsPath(projectId)} className={({ isActive }) => isActive ? 'active' : ''}>Runs</NavLink>
-      <NavLink to={`/projects/${projectId}/metadata`} className={({ isActive }) => isActive ? 'active' : ''}>Metadata and SDRF</NavLink>
-      <NavLink to={`/projects/${projectId}/external`}>External files</NavLink>
-    </nav>}
-    {exportError && <ApiErrorBanner message={exportError} onRetry={() => void exportCsv()} />}
+    {projectId
+      ? <ProjectHeader projectId={projectId} name={project.data?.name} active="runs" actions={importLink} />
+      : <PageHeader title={inbox ? 'Inbox' : 'All runs'} actions={importLink} />}
+    {exportError && <div className="message-banner" role="alert">{exportError}</div>}
     {resource.error && <ApiErrorBanner message={resource.error} onRetry={resource.refresh} />}
     {project.error && <ApiErrorBanner message={project.error} onRetry={project.refresh} />}
     {experiments.error && <ApiErrorBanner message={experiments.error} onRetry={experiments.refresh} />}
-
-    {initialLoading ? <LoadingState label={projectId ? 'Loading project runs' : 'Loading runs'} /> : <>{projectId && experiments.data.length > 0 && <div className="experiment-filter" aria-label="Filter runs by experiment">
-      <span>Experiments</span>
-      <button className={!experimentId ? 'active' : ''} onClick={() => chooseExperiment('')}>All <small>{Object.values(resource.data.experimentCounts).reduce((sum, count) => sum + count, 0)}</small></button>
-      {experiments.data.map(experiment => <button className={experiment.id === experimentId ? 'active' : ''} key={experiment.id} onClick={() => chooseExperiment(experiment.id)}>{experiment.name} <small>{resource.data.experimentCounts[experiment.id] ?? 0}</small></button>)}
-    </div>}
-
-    <Panel className="table-panel">
-      <div className="table-toolbar">
-        <div className="table-search"><Search size={16} /><input value={query} onChange={event => setQuery(event.target.value)} placeholder="Filter by name, filename, or checksum" aria-label="Filter runs" /></div>
-        {selectedExperiment && <button className="button button-secondary" onClick={() => chooseExperiment('')}>Clear {selectedExperiment.name}</button>}
-        {canProcess && selectedVisible.length > 0 && <button className="button button-primary" onClick={() => setProcessing({ runIds: selectedVisible.map(run => run.id) })}><FlaskConical size={15} /> Process selected ({selectedVisible.length})</button>}
-        {canMove && selectedVisible.length > 0 && <button className="button button-secondary" onClick={() => setMoving(selectedVisible.map(run => run.id))}><FolderInput size={15} /> Move selected ({selectedVisible.length})</button>}
-      </div>
-      {resource.loading && visibleRuns.length === 0 ? <LoadingState label="Loading runs" /> : visibleRuns.length === 0 ? inbox
-        ? <EmptyState title="Inbox is clear" description="New automatic instrument uploads awaiting assignment will appear here." />
-        : <EmptyState title="No runs found" description={hasFilters ? 'No runs match the current search and experiment filters.' : canMove ? 'Import an instrument acquisition to add the first run.' : 'No runs are available to view yet.'} action={hasFilters ? 'Clear filters' : 'Import run'} onAction={hasFilters ? clearFilters : canMove ? () => navigate(importRunPath(projectId || undefined)) : undefined} />
-        : <div className="table-scroll"><table>
-          <thead><tr>{canMove && <th className="select-column"><input type="checkbox" name="selectAllRuns" aria-label="Select all visible runs" checked={selectedVisible.length === visibleRuns.length && visibleRuns.length > 0} onChange={() => setSelected(selectedVisible.length === visibleRuns.length ? new Set() : new Set(visibleRuns.map(run => run.id)))} /></th>}<th>Run</th><th>Status</th><th>{projectId ? 'Experiment' : 'Project'}</th><th>Instrument</th><th>Source</th><th className="numeric-cell">Data</th><th>Imported</th><th /></tr></thead>
-          <tbody>{visibleRuns.map(run => <tr key={run.id}>
-            {canMove && <td className="select-column"><input type="checkbox" aria-label={`Select ${run.name}`} checked={selected.has(run.id)} onChange={() => toggle(run.id)} /></td>}
-            <td><Link className="primary-cell" to={runPath(run)}><span><strong>{run.name}</strong><small>{run.sampleName}</small></span></Link></td>
-            <td><RunStatusBadge status={run.status} /></td>
-            <td><span>{projectId ? run.experimentName : run.projectName}</span>{run.assignmentStatus === 'needs_assignment' && <small className="assignment-note">Needs assignment</small>}</td>
-            <td className="muted-cell">{run.instrument}</td>
-            <td><span className="format-chip">{run.sourceFormat}</span></td>
-            <td className="numeric-cell">{formatBytes(run.sizeBytes)}</td>
-            <td className="muted-cell">{formatRelativeDate(run.importedAt)}</td>
-            <td><div className="row-actions">{canMove && <button className="icon-button" aria-label={`Move ${run.name}`} onClick={() => setMoving([run.id])}><FolderInput size={16} /></button>}<Link className="row-link" to={runPath(run)} aria-label={`Open ${run.name}`}><ChevronRight size={17} /></Link></div></td>
-          </tr>)}</tbody>
-        </table></div>}
-      <div className="table-footer"><span>{resource.loading ? 'Loading runs' : `Showing ${resource.data.total ? offset + 1 : 0} to ${offset + visibleRuns.length} of ${resource.data.total} runs`}</span><div className="row-actions">
-        <button className="button button-secondary" disabled={offset === 0 || resource.loading} onClick={() => { setOffset(Math.max(0, offset - 50))
-          setSelected(new Set()) }}>Previous</button>
-        <button className="button button-secondary" disabled={resource.data.nextOffset === null || resource.loading} onClick={() => { setOffset(resource.data.nextOffset ?? offset)
-          setSelected(new Set()) }}>Next</button>
-      </div></div>
-    </Panel></>}
+    <div className="list-toolbar">
+      <label className="table-search"><Search size={16} aria-hidden="true" /><input value={draft} onChange={event => setDraft(event.target.value)} placeholder="Run, sample or file" aria-label="Search runs" /></label>
+      {experiments.data.length > 1 && <select className="toolbar-select" aria-label="Experiment" value={experimentId} onChange={event => setParameter.current('experiment', event.target.value)}>
+        <option value="">All experiments</option>
+        {experiments.data.map(item => <option key={item.id} value={item.id}>{item.name}{page ? ` (${page.experimentCounts[item.id] ?? 0})` : ''}</option>)}
+      </select>}
+      <div className="list-toolbar-end">{selectedRuns.length > 0 ? <>
+        <span className="selection-count" role="status">{selectedRuns.length} selected</span>
+        {!inbox && <button className="button button-secondary" onClick={() => setConverting({ scopeType: 'runs', scopeIds: selectedRuns.map(run => run.id), label: selectedRuns.length === 1 ? selectedRuns[0].name : `${selectedRuns.length} selected runs` })}><FileOutput size={16} /> Convert</button>}
+        <button className={inbox ? 'button button-primary' : 'button button-secondary'} onClick={() => setMoving(selectedRuns.map(run => run.id))}><FolderInput size={16} /> Move</button>
+      </> : <>
+        {experiment && !experiment.intakeAgentId && auth.user?.role === 'admin' && <button className="button button-ghost" onClick={() => setDeleting(true)}><Trash2 size={16} /> Delete experiment</button>}
+        {projectId && canEdit && !query && runs.length > 0 && <button className="button button-secondary" onClick={convertAll}><FileOutput size={16} /> Convert all</button>}
+        {!inbox && runs.length > 0 && <button className="button button-secondary" disabled={exporting} onClick={() => void exportCsv()}><Download size={16} /> {exporting ? 'Exporting' : 'Export CSV'}</button>}
+      </>}</div>
+    </div>
+    {!page && !resource.error && <LoadingState label="Loading runs" />}
+    {page && runs.length === 0 && !resource.loading && (hasFilters
+      ? <EmptyState title="No matching runs" action="Clear filters" onAction={clearFilters} />
+      : <EmptyState title={inbox ? 'Inbox is empty' : 'No runs yet'} action="Import runs" onAction={!inbox && canEdit ? () => navigate(importRunPath(projectId || undefined)) : undefined} />)}
+    {page && runs.length > 0 && <section className="panel table-panel">
+      <div className="table-scroll" role="region" aria-label="Runs table" tabIndex={0}><table className="runs-table" aria-busy={!resource.data}>
+        <caption className="sr-only">Runs</caption>
+        <thead><tr>
+          {canEdit && <th className="select-column"><input type="checkbox" name="selectAllRuns" aria-label="Select all runs on this page" checked={selectedRuns.length === runs.length} onChange={() => setSelected(selectedRuns.length === runs.length ? new Set() : new Set(runs.map(run => run.id)))} /></th>}
+          <th scope="col">Run</th>
+          {showGroup && <th scope="col" className="wide-only">{projectId ? 'Experiment' : inbox ? 'From' : 'Project'}</th>}
+          {showInstrument && <th scope="col" className="wide-only">Instrument</th>}
+          <th scope="col" className="wide-only">Format</th>
+          <th scope="col" className="numeric-cell">Size</th>
+          <th scope="col" className="wide-only">Imported</th>
+        </tr></thead>
+        <tbody>{runs.map(run => <tr key={run.id}>
+          {canEdit && <td className="select-column"><input type="checkbox" aria-label={`Select ${run.name}`} checked={selected.has(run.id)} onChange={() => toggle(run.id)} /></td>}
+          <td className="run-cell"><Link className="row-link" to={runPath(run)}>{run.name}</Link>{run.status !== 'ready' && <RunStatusBadge status={run.status} />}{!['Unassigned', run.name].includes(run.sampleName) && <small>{run.sampleName}</small>}</td>
+          {showGroup && <td className="wide-only">{projectId || inbox ? run.experimentName : run.projectName}</td>}
+          {showInstrument && <td className="wide-only">{run.instrument === 'Unknown' ? '' : run.instrument}</td>}
+          <td className="wide-only">{run.sourceFormat}</td>
+          <td className="numeric-cell">{formatBytes(run.sizeBytes)}</td>
+          <td className="muted-cell wide-only"><time dateTime={run.importedAt} title={new Date(run.importedAt).toLocaleString()}>{formatRelativeDate(run.importedAt)}</time></td>
+        </tr>)}</tbody>
+      </table></div>
+      <Pager offset={offset} pageSize={PAGE_SIZE} total={page.total} label="runs" onChange={value => {
+        setOffset(value)
+        setSelected(new Set())
+      }} />
+    </section>}
     {moving && <MoveRunsDialog runIds={moving} onClose={() => setMoving(null)} onMoved={() => {
       setMoving(null)
       setSelected(new Set())
       resource.refresh()
     }} />}
-    {processing && <ProcessDialog projectId={processing.projectId} runIds={processing.runIds} onClose={() => setProcessing(null)} />}
-    {managingExperiments && projectId && <ManageExperimentsDialog projectId={projectId} onClose={() => setManagingExperiments(false)} onDeleted={() => {
-      resource.refresh()
+    {converting && <ConvertDialog scope={converting} onClose={() => setConverting(null)} onQueued={resource.refresh} />}
+    {deleting && experiment && <DeleteExperimentDialog experiment={experiment} onClose={() => setDeleting(false)} onDeleted={() => {
+      setDeleting(false)
+      setParameter.current('experiment', '')
       experiments.refresh()
+      resource.refresh()
     }} />}
   </>
 }

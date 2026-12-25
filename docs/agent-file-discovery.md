@@ -51,7 +51,7 @@ The path may be inside Docker. `/data/storage/library/...` is not automatically 
 
 Single files can be downloaded through the authenticated API. Directory bundles currently require access to the complete managed directory. Do not request an unsupported single-file download or treat an individual bundle member as the whole acquisition.
 
-In the dashboard, open a run's **Files** tab and expand **Locate file**. It shows availability, the server path, library root, file type, and recorded checksum. **Copy server path** copies the explicitly labeled server path. The dashboard disables bundle downloads.
+In the dashboard, open a run's **Files** tab and select a file. It shows the server path and the recorded SHA-256, each with a copy button, and says when the file is missing or was deleted. Directory bundles have no download button.
 
 ## Compatibility
 

@@ -28,7 +28,7 @@ def test_sqlite_engine_enables_durability_and_integrity_pragmas(tmp_path) -> Non
             assert connection.exec_driver_sql("PRAGMA foreign_keys").scalar_one() == 1
             assert connection.exec_driver_sql("PRAGMA journal_mode").scalar_one() == "wal"
             assert connection.exec_driver_sql("PRAGMA synchronous").scalar_one() == 2
-            assert connection.exec_driver_sql("PRAGMA busy_timeout").scalar_one() == 10000
+            assert connection.exec_driver_sql("PRAGMA busy_timeout").scalar_one() == 30000
     finally:
         engine.dispose()
 

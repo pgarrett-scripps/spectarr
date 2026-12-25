@@ -1,4 +1,4 @@
-import type { BackupPolicy, BackupStatus, ApiToken, Artifact, ArtifactFormat, AuthConfiguration, AutomationRule, ConversionFormat, CurrentUser, Experiment, ExperimentDeletionPreview, ExtractionSummary, Instrument, InstrumentAgent, Job, OverviewData, PaginatedResponse, ProcessingBatch, ProcessingBatchPreview, ProcessingProfile, Project, ProjectMembership, Run, RunStatus, SdrfDocument, SdrfTemplate, SdrfValidationReport, SpectrumCatalogPage, SpectrumQueryRequest, SpxtacularSpectrum, StorageLocation, StorageReclaimPreview, SubmissionPreview, User, UserRole, WebhookDelivery, WebhookDestination } from '../types'
+import type { BackupPolicy, BackupStatus, ApiToken, Artifact, ArtifactFormat, AuthConfiguration, AutomationRule, ConversionFormat, CurrentUser, Experiment, ExperimentDeletionPreview, ExtractionSummary, Instrument, InstrumentAgent, Job, JobGroup, JobPage, OverviewData, PaginatedResponse, ProcessingBatch, ProcessingBatchPreview, ProcessingProfile, Project, ProjectMembership, Run, RunStatus, SdrfDocument, SdrfTemplate, SdrfValidationReport, SpectrumCatalogPage, SpectrumQueryRequest, SpxtacularSpectrum, StorageLocation, StorageReclaimPreview, SubmissionPreview, User, UserRole, WebhookDelivery, WebhookDestination } from '../types'
 
 import { clearResourceCache } from './resourceCache'
 
@@ -474,7 +474,11 @@ function normalizeJob(value: unknown): Job {
     status: status as Job['status'],
     progress: progress <= 1 ? Math.round(progress * 100) : Math.round(progress),
     detail: textValue(item.detail ?? item.error, textValue(item.kind, 'Job')),
-    createdAt: textValue(item.createdAt ?? item.created_at, new Date().toISOString())
+    error: textValue(item.error) || undefined,
+    runId: textValue(item.run_id) || undefined,
+    projectId: textValue(item.project_id) || undefined,
+    createdAt: textValue(item.createdAt ?? item.created_at, new Date().toISOString()),
+    finishedAt: textValue(item.finished_at) || undefined
   }
 }
 
@@ -487,8 +491,19 @@ function normalizeStorage(value: unknown): StorageLocation {
     kind: textValue(item.kind, 'filesystem') as StorageLocation['kind'],
     usedBytes: numberValue(item.usedBytes ?? item.used_bytes),
     capacityBytes: numberValue(item.capacityBytes ?? item.capacity_bytes),
+    freeBytes: numberValue(item.freeBytes ?? item.free_bytes),
     status: textValue(item.status, 'healthy') as StorageLocation['status'],
-    artifactCount: numberValue(item.artifactCount ?? item.artifact_count)
+    artifactCount: numberValue(item.artifactCount ?? item.artifact_count),
+    projects: (Array.isArray(item.projects) ? item.projects : []).map(value => {
+      const project = recordValue(value)
+      return {
+        projectId: textValue(project.projectId) || undefined,
+        name: textValue(project.name, 'No project'),
+        fileCount: numberValue(project.fileCount),
+        originalBytes: numberValue(project.originalBytes),
+        generatedBytes: numberValue(project.generatedBytes)
+      }
+    })
   }
 }
 
@@ -932,6 +947,10 @@ export const api = {
         runs: numberValue(stats.runs),
         artifacts: numberValue(stats.artifacts),
         formatCounts
+      },
+      attention: {
+        failedJobs: numberValue(recordValue(raw.attention).failedJobs),
+        unassignedRuns: numberValue(recordValue(raw.attention).unassignedRuns)
       }
     } satisfies OverviewData
   },
@@ -1002,7 +1021,25 @@ export const api = {
     method: 'POST',
     body: JSON.stringify({ name, description: description || null })
   })),
-  jobs: async () => (await allPages<unknown>('/jobs')).map(normalizeJob),
+  jobPage: async (values: { group?: JobGroup, search?: string, offset?: number, limit?: number }): Promise<JobPage> => {
+    const parameters = new URLSearchParams({ page: 'true', offset: String(values.offset ?? 0), limit: String(values.limit ?? 50) })
+    if (values.group) parameters.set('group', values.group)
+    if (values.search) parameters.set('search', values.search)
+    const page = await request<ApiRecord>(`/jobs?${parameters}`)
+    const counts = recordValue(page.counts)
+    return {
+      items: (Array.isArray(page.items) ? page.items : []).map(normalizeJob),
+      total: numberValue(page.total),
+      counts: {
+        active: numberValue(counts.active),
+        running: numberValue(counts.running),
+        failed: numberValue(counts.failed),
+        finished: numberValue(counts.finished)
+      }
+    }
+  },
+  retryFailedJobs: () => request<{ count: number }>('/jobs/retry-failed', { method: 'POST' }),
+  cancelQueuedJobs: () => request<{ count: number }>('/jobs/cancel-queued', { method: 'POST' }),
   job: async (id: string) => normalizeJob(await request(`/jobs/${encodeURIComponent(id)}`)),
   storage: async () => normalizeList(await request<unknown[] | PaginatedResponse<unknown>>('/storage')).map(normalizeStorage),
   previewStorageReclaim: async (values: { projectId: string, formats: ConversionFormat[] }): Promise<StorageReclaimPreview> => normalizeStorageReclaim(await request('/storage/reclaim/preview', {

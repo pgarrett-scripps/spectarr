@@ -88,7 +88,7 @@ class HttpWorkerApi:
         self,
         base_url: str,
         worker_token: str | None = None,
-        timeout_seconds: float = 60.0,
+        timeout_seconds: float = 300.0,
         worker_id: str | None = None,
     ) -> None:
         self.base_url = base_url.rstrip("/")
@@ -237,8 +237,11 @@ class ApiConversionWorker:
                     if isinstance(error, WorkerApiError) and error.status == 409:
                         # The job was cancelled and retried, or another worker claimed it.
                         cancelled.set()
-                    else:
+                    elif isinstance(error, WorkerApiError) and 400 <= error.status < 500:
                         heartbeat_errors.append(error)
+                    else:
+                        # The API is busy or restarting. The lease outlives several missed heartbeats.
+                        continue
                     stopped.set()
 
         def report_progress(_phase: str, converter_progress: float) -> None:
@@ -430,7 +433,7 @@ def main() -> int:
     api = HttpWorkerApi(
         os.getenv("SPECTARR_API_URL", os.getenv("SPECTARR_URL", "http://127.0.0.1:8000")),
         os.getenv("SPECTARR_WORKER_TOKEN"),
-        float(os.getenv("SPECTARR_API_TIMEOUT", "60")),
+        float(os.getenv("SPECTARR_API_TIMEOUT", "300")),
         worker_id,
     )
     converter = ConversionService(

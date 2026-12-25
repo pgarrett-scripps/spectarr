@@ -181,6 +181,27 @@ class WorkerTests(unittest.TestCase):
             self.assertEqual(stopped_early, [True])
             api.upload_artifact.assert_not_called()
 
+    def test_conversion_survives_a_failed_heartbeat(self) -> None:
+        api = Mock()
+        beats = threading.Event()
+        attempts = []
+
+        def post(path: str, payload=None):
+            attempts.append(path)
+            if len(attempts) == 1:
+                raise WorkerApiError(500, "Internal Server Error")
+            beats.set()
+
+        def convert(conversion_request, cancel_event=None, progress=None):
+            self.assertTrue(beats.wait(10))
+            self.assertFalse(cancel_event.is_set())
+            return "converted"
+
+        api.get.return_value = {"state": "running"}
+        api.post = post
+        worker = ApiConversionWorker(api, Mock(convert_with_control=convert), heartbeat_seconds=1)
+        self.assertEqual(worker._convert_with_heartbeat("job-1", Mock()), "converted")
+
     def test_removes_scratch_when_a_progress_update_finds_the_lease_gone(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

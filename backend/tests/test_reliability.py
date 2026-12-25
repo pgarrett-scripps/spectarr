@@ -159,6 +159,19 @@ async def test_backup_lock_allows_reads_and_rejects_writes_without_blocking(clie
     assert (await client.post('/api/v1/projects', json={'name': 'After backup'})).status_code == 201
 
 
+async def test_lock_reported_as_permission_denied_by_a_network_share_is_retryable(client, hierarchy, monkeypatch):
+    import errno
+    import fcntl
+
+    def busy(_descriptor, _operation):
+        raise PermissionError(errno.EACCES, 'Permission denied')
+
+    monkeypatch.setattr(fcntl, 'flock', busy)
+    response = await client.post('/api/v1/projects', json={'name': 'Busy share'})
+    assert response.status_code == 503
+    assert response.headers['retry-after'] == '10'
+
+
 async def test_maintenance_preserves_active_uploads_and_referenced_objects(client, password_auth):
     import io
     import os

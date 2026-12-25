@@ -6,10 +6,11 @@ import secrets
 import shutil
 import base64
 import binascii
+import time
 from collections import Counter
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Annotated, TypeVar
+from typing import Annotated, Literal, TypeVar
 from urllib.parse import quote
 from uuid import NAMESPACE_URL, UUID, uuid5
 
@@ -18,7 +19,7 @@ from fastapi.responses import Response, StreamingResponse
 from pydantic import ValidationError
 from sqlalchemy import and_, delete, func, or_, select, text, update
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session, joinedload, selectinload, undefer
+from sqlalchemy.orm import Session, joinedload, lazyload, selectinload, undefer
 
 from . import __version__
 from .artifact_access import ArtifactAccessRead, artifact_access_view
@@ -203,9 +204,31 @@ def system_health(session: SessionDep, storage: StorageDep) -> HealthRead:
 @router.get("/storage", tags=["system"])
 def storage_locations(request: Request, session: SessionDep, storage: StorageDep) -> list[dict]:
     usage = shutil.disk_usage(storage.root)
-    ready = and_(Artifact.state == ArtifactState.READY, visibility(request.state.principal, Artifact))
-    artifact_count = session.scalar(select(func.count(Artifact.id)).where(ready)) or 0
-    logical_bytes = session.scalar(select(func.coalesce(func.sum(Artifact.byte_size), 0)).where(ready)) or 0
+    principal = request.state.principal
+    is_source = Artifact.role == ArtifactRole.SOURCE
+    projects: dict[str | None, dict] = {}
+    for project_id, project_name, source, count, size in session.execute(
+        select(
+            Project.id, Project.name, is_source, func.count(Artifact.id), func.coalesce(func.sum(Artifact.byte_size), 0)
+        )
+        .select_from(Artifact)
+        .join(Run, Run.id == Artifact.run_id)
+        .outerjoin(Experiment, Experiment.id == Run.experiment_id)
+        .outerjoin(Project, Project.id == Experiment.project_id)
+        .where(Artifact.state == ArtifactState.READY, visibility(principal, Artifact))
+        .group_by(Project.id, Project.name, is_source)
+    ):
+        entry = projects.setdefault(
+            project_id,
+            {"projectId": project_id, "name": project_name, "fileCount": 0, "originalBytes": 0, "generatedBytes": 0},
+        )
+        entry["fileCount"] += count
+        entry["originalBytes" if source else "generatedBytes"] += size
+    by_project = sorted(
+        projects.values(), key=lambda item: item["originalBytes"] + item["generatedBytes"], reverse=True
+    )
+    artifact_count = sum(item["fileCount"] for item in by_project)
+    logical_bytes = sum(item["originalBytes"] + item["generatedBytes"] for item in by_project)
     return [
         {
             "id": "storage-primary",
@@ -214,8 +237,10 @@ def storage_locations(request: Request, session: SessionDep, storage: StorageDep
             "kind": "filesystem",
             "usedBytes": logical_bytes,
             "capacityBytes": usage.total,
+            "freeBytes": usage.free,
             "status": "healthy",
             "artifactCount": artifact_count,
+            "projects": by_project,
         }
     ]
 
@@ -337,6 +362,18 @@ def overview(request: Request, session: SessionDep, storage: StorageDep) -> dict
             "runs": session.scalar(select(func.count(Run.id)).where(visibility(request.state.principal, Run))) or 0,
             "artifacts": session.scalar(select(func.count(Artifact.id)).where(visibility(request.state.principal, Artifact))) or 0,
             "formatCounts": format_counts,
+        },
+        "attention": {
+            "failedJobs": session.scalar(
+                select(func.count(Job.id)).where(
+                    visibility(request.state.principal, Job), Job.state == JobState.FAILED
+                )
+            ) or 0,
+            "unassignedRuns": session.scalar(
+                select(func.count(Run.id)).where(
+                    visibility(request.state.principal, Run), Run.assignment_status == "needs_assignment"
+                )
+            ) or 0,
         },
     }
 
@@ -1069,6 +1106,46 @@ def _active_spectrum_catalog(session: Session, artifact_id: str) -> SpectrumCata
     )
 
 
+SPECTRUM_DELETE_BATCH = 1000
+
+
+def _delete_spectrum_entries(session: Session, catalog_id: str) -> None:
+    """Delete rows in small transactions. SQLite allows one writer, so one long delete blocks every other write."""
+    while True:
+        entry_ids = list(
+            session.scalars(
+                select(SpectrumCatalogEntry.id)
+                .where(SpectrumCatalogEntry.catalog_id == catalog_id)
+                .limit(SPECTRUM_DELETE_BATCH)
+            )
+        )
+        if not entry_ids:
+            return
+        session.execute(
+            delete(SpectrumCatalogEntry)
+            .where(SpectrumCatalogEntry.id.in_(entry_ids))
+            .execution_options(synchronize_session=False)
+        )
+        session.commit()
+        if len(entry_ids) == SPECTRUM_DELETE_BATCH:
+            time.sleep(0.05)  # Let a waiting writer in.
+
+
+def _delete_unused_spectrum_catalogs(session: Session, artifact_id: str) -> None:
+    unused = list(
+        session.scalars(
+            select(SpectrumCatalog.id).where(
+                SpectrumCatalog.artifact_id == artifact_id,
+                SpectrumCatalog.status.in_(["building", "failed"]),
+            )
+        )
+    )
+    for catalog_id in unused:
+        _delete_spectrum_entries(session, catalog_id)
+        session.execute(delete(SpectrumCatalog).where(SpectrumCatalog.id == catalog_id))
+        session.commit()
+
+
 def _spectrum_catalog_view(catalog: SpectrumCatalog) -> dict:
     return {
         "id": catalog.id,
@@ -1159,21 +1236,7 @@ def begin_spectrum_catalog(
     _worker_auth: WorkerAuthDep,
 ) -> dict:
     artifact = fetch_or_404(session, Artifact, artifact_id)
-    stale_ids = select(SpectrumCatalog.id).where(
-        SpectrumCatalog.artifact_id == artifact_id,
-        SpectrumCatalog.status.in_(["building", "failed"]),
-    )
-    session.execute(
-        delete(SpectrumCatalogEntry).where(
-            SpectrumCatalogEntry.catalog_id.in_(stale_ids)
-        )
-    )
-    session.execute(
-        delete(SpectrumCatalog).where(
-            SpectrumCatalog.artifact_id == artifact_id,
-            SpectrumCatalog.status.in_(["building", "failed"]),
-        )
-    )
+    _delete_unused_spectrum_catalogs(session, artifact_id)
     catalog = SpectrumCatalog(
         artifact_id=artifact_id,
         extractor=payload.extractor,
@@ -1247,24 +1310,19 @@ def complete_spectrum_catalog(
             status.HTTP_409_CONFLICT,
             f"Spectrum catalog contains {actual_count} rows, expected {payload.spectrum_count}",
         )
-    old_ids = select(SpectrumCatalog.id).where(
-        SpectrumCatalog.artifact_id == artifact_id,
-        SpectrumCatalog.status == "ready",
-        SpectrumCatalog.id != catalog.id,
-    )
     session.execute(
-        delete(SpectrumCatalogEntry).where(SpectrumCatalogEntry.catalog_id.in_(old_ids))
-    )
-    session.execute(
-        delete(SpectrumCatalog).where(
+        update(SpectrumCatalog)
+        .where(
             SpectrumCatalog.artifact_id == artifact_id,
             SpectrumCatalog.status == "ready",
             SpectrumCatalog.id != catalog.id,
         )
+        .values(status="failed", error="Replaced by a newer index")
     )
     catalog.status = "ready"
     catalog.spectrum_count = actual_count
     session.commit()
+    _delete_unused_spectrum_catalogs(session, artifact_id)
     session.refresh(catalog)
     return _spectrum_catalog_view(catalog)
 
@@ -1285,13 +1343,11 @@ def fail_spectrum_catalog(
         raise HTTPException(status.HTTP_404_NOT_FOUND, "SpectrumCatalog not found")
     if catalog.status != "building":
         raise HTTPException(status.HTTP_409_CONFLICT, "Spectrum catalog is not building")
-    session.execute(
-        delete(SpectrumCatalogEntry).where(SpectrumCatalogEntry.catalog_id == catalog.id)
-    )
     catalog.status = "failed"
     catalog.error = payload.error
     catalog.spectrum_count = 0
     session.commit()
+    _delete_spectrum_entries(session, catalog.id)
     session.refresh(catalog)
     return _spectrum_catalog_view(catalog)
 
@@ -1849,6 +1905,26 @@ def create_job(payload: JobCreate, session: SessionDep) -> Job:
     return commit_or_conflict(session, Job(**payload.model_dump()))
 
 
+JOB_GROUPS = {
+    "active": (JobState.QUEUED, JobState.RUNNING),
+    "failed": (JobState.FAILED,),
+    "finished": (JobState.SUCCEEDED, JobState.CANCELLED),
+}
+
+
+def requeue_job(job: Job) -> None:
+    job.state = JobState.QUEUED
+    job.error = None
+    job.progress = 0
+    job.started_at = None
+    job.finished_at = None
+    job.worker_id = None
+    job.lease_expires_at = None
+    # A person asking again gets a fresh set of attempts.
+    if job.attempts >= job.max_attempts:
+        job.attempts = 0
+
+
 @router.get("/jobs", tags=["jobs"])
 def list_jobs(
     request: Request,
@@ -1856,10 +1932,21 @@ def list_jobs(
     state: JobState | None = None,
     kind: str | None = None,
     claimable: bool = False,
-    offset: int = 0,
+    group: Literal["active", "failed", "finished"] | None = None,
+    search: str | None = None,
+    offset: int = Query(0, ge=0),
     limit: int = Query(100, ge=1, le=500),
-) -> list[dict]:
-    query = select(Job).where(visibility(request.state.principal, Job)).order_by(Job.created_at.desc(), Job.id)
+    page: bool = False,
+) -> list[dict] | dict:
+    query = (
+        select(Job)
+        .options(
+            joinedload(Job.input_artifact).joinedload(Artifact.run).joinedload(Run.experiment),
+            joinedload(Job.recipe),
+        )
+        .where(visibility(request.state.principal, Job))
+        .order_by(Job.created_at.desc(), Job.id)
+    )
     if claimable:
         now = datetime.now(timezone.utc)
         query = query.where(
@@ -1873,7 +1960,58 @@ def list_jobs(
         query = query.where(Job.state == state)
     if kind:
         query = query.where(Job.kind == kind)
-    return [job_view(job) for job in session.scalars(query.offset(offset).limit(limit))]
+    if search and search.strip():
+        query = query.where(
+            Job.input_artifact.has(
+                Artifact.run.has(Run.name.icontains(search.strip(), autoescape=True))
+            )
+        )
+    if not page:
+        if group:
+            query = query.where(Job.state.in_(JOB_GROUPS[group]))
+        return [job_view(job) for job in session.scalars(query.offset(offset).limit(limit))]
+    # Counts cover every group, so the page can label its filters.
+    matching = query.with_only_columns(Job.state, func.count(Job.id)).options(lazyload("*")).order_by(None)
+    states = {str(state): count for state, count in session.execute(matching.group_by(Job.state))}
+    counts = {name: sum(states.get(state.value, 0) for state in members) for name, members in JOB_GROUPS.items()}
+    if group:
+        query = query.where(Job.state.in_(JOB_GROUPS[group]))
+        if group == "active":
+            # The running job is what people look for first.
+            query = query.order_by(None).order_by((Job.state != JobState.RUNNING), Job.created_at, Job.id)
+    total = counts[group] if group else sum(counts.values())
+    rows = [job_view(job) for job in session.scalars(query.offset(offset).limit(limit))]
+    following = offset + len(rows)
+    return {
+        "items": rows,
+        "total": total,
+        "next_offset": following if following < total else None,
+        "counts": {**counts, "running": states.get(JobState.RUNNING.value, 0)},
+    }
+
+
+@router.post("/jobs/retry-failed", tags=["jobs"])
+def retry_failed_jobs(request: Request, session: SessionDep) -> dict:
+    jobs = list(session.scalars(
+        select(Job).where(Job.state == JobState.FAILED, visibility(request.state.principal, Job, write=True))
+    ))
+    for job in jobs:
+        requeue_job(job)
+    session.commit()
+    return {"count": len(jobs)}
+
+
+@router.post("/jobs/cancel-queued", tags=["jobs"])
+def cancel_queued_jobs(request: Request, session: SessionDep) -> dict:
+    cancelled = session.scalars(
+        update(Job)
+        .where(Job.state == JobState.QUEUED, visibility(request.state.principal, Job, write=True))
+        .values(state=JobState.CANCELLED, finished_at=datetime.now(timezone.utc), lease_expires_at=None)
+        .returning(Job.id)
+        .execution_options(synchronize_session=False)
+    ).all()
+    session.commit()
+    return {"count": len(cancelled)}
 
 
 @router.get("/jobs/{job_id}", response_model=JobRead, tags=["jobs"])
@@ -1999,15 +2137,7 @@ def retry_job(job_id: str, session: SessionDep) -> Job:
     job = fetch_or_404(session, Job, job_id)
     if job.state not in {JobState.FAILED, JobState.CANCELLED}:
         raise HTTPException(status.HTTP_409_CONFLICT, "Only failed or cancelled jobs can be retried")
-    if job.attempts >= job.max_attempts:
-        raise HTTPException(status.HTTP_409_CONFLICT, "Job has exhausted its attempts")
-    job.state = JobState.QUEUED
-    job.error = None
-    job.progress = 0
-    job.started_at = None
-    job.finished_at = None
-    job.worker_id = None
-    job.lease_expires_at = None
+    requeue_job(job)
     session.commit()
     session.refresh(job)
     return job
@@ -2474,15 +2604,19 @@ def assign_runs(
 def job_view(job: Job) -> dict:
     state = job.state.value if isinstance(job.state, JobState) else str(job.state)
     frontend_state = "complete" if state == "succeeded" else state
+    run = job.input_artifact.run if job.input_artifact else None
     return {
         "id": job.id,
+        "run_id": run.id if run else None,
+        "project_id": run.experiment.project_id if run and run.experiment else None,
+        "output_format": job.recipe.output_format if job.recipe else job.parameters.get("output_format"),
         "kind": job.kind,
         "state": job.state,
         "status": frontend_state,
         "input_artifact_id": job.input_artifact_id,
         "output_artifact_id": job.output_artifact_id,
         "recipe_id": job.recipe_id,
-        "runName": job.input_artifact.run.name if job.input_artifact else "System",
+        "runName": run.name if run else "System",
         "progress": round(job.progress * 100),
         "detail": job.error or job.parameters.get("detail", job.kind),
         "attempts": job.attempts,

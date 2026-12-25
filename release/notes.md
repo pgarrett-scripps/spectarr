@@ -1,26 +1,26 @@
-# Spectarr 0.5.2
+# Spectarr 0.6.0
 
-Spectarr 0.5.2 fixes wrong MS levels in vendor files and spectra that would not open.
+Spectarr 0.6.0 is a redesign of the whole dashboard.
 
-- **Wrong MS levels:** OpenMassSpec indexed some RAW files with wrong MS levels. On a library with 298 runs that had both a RAW file and an mzML, 76 disagreed. [rawbridge](https://github.com/pgarrett-scripps/rawbridge) now indexes and displays vendor files, as it already did for conversions.
-- **Large files:** scans in the middle or at the end of a large file no longer time out.
-- **Gzipped MGF:** these files are indexed and converted correctly. Earlier indexes could be empty.
-- **File lists and project libraries** load without one database query per file.
-- **Passwords:** the 12-character minimum is gone. Any password that is not empty works.
-- **Conversions** stop after four hours by default and no longer leave partial output behind when they fail.
+- **One purpose per page.** Explanations moved out of the interface into the documentation.
+- **Spectrum viewer:** the scan list sits beside the spectrum with the chromatogram on top. Click a time to jump there, drag to zoom, and use the arrow keys to step through scans. The plot stays in place while the next scan loads.
+- **Storage** shows how full the disk is, what Spectarr uses, and which projects use it.
+- **Jobs** replaces Processing and Activity. Search jobs, retry everything that failed, or cancel everything that is queued.
+- **Settings** now holds API access and webhooks. Agents are called Instruments.
+- **Indexing on slow storage:** jobs no longer fail with "timed out" or "Extraction lease was lost", and replacing an old spectrum index no longer blocks other changes.
+- **Server errors** appear in the container log again. Startup used to silence them.
+- **Windows and NAS shares:** storage maintenance waits while a file is in use, instead of reporting a permission error.
 
 ## Upgrading
 
-Back up and verify the installation before updating. Use the 0.5.2 `compose.yaml`. It raises the spectrum reader timeout to 120 seconds and adds two optional settings, `SPECTARR_SPECTRUM_CACHE_GB` (20) and `SPECTARR_CONVERSION_TIMEOUT_SECONDS` (14400).
+Back up and verify the installation before updating. The `compose.yaml` settings are the same as in 0.5.2. Old dashboard links redirect to the new pages.
 
-The first start queues re-indexing for every file OpenMassSpec indexed and every empty MGF index. The jobs run in the background and read each file in full, so a large library can take hours. Until a file is done, its old index and run summary stay visible and can be wrong.
+After updating, open **Jobs** and choose **Failed**, then **Retry all failed**, if any indexing job failed before.
 
-The viewer unpacks some gzip files into `scratch/spectra` in the data directory. Allow up to 20 GB there, or lower `SPECTARR_SPECTRUM_CACHE_GB`.
+To return to 0.5.2, set `SPECTARR_VERSION=0.5.2` and recreate the container. When updating from 0.5.1 or earlier, also follow the [0.5.2 release notes](https://github.com/pgarrett-scripps/spectarr/releases/tag/v0.5.2).
 
-To return to 0.5.1, restore the backup you made before updating. When updating from 0.4.0 or earlier, also follow the [0.5.0 release notes](https://github.com/pgarrett-scripps/spectarr/releases/tag/v0.5.0).
-
-**API clients:** `metadata_json.latest_extraction` on artifacts is now a summary with large values as `null`. `GET /api/v1/artifacts/{artifact_id}/extraction-results` still returns the full payload.
+**API clients:** `GET /api/v1/storage`, `/overview`, and `/jobs` return additional fields. Existing fields are unchanged.
 
 ## Operational limits
 
-The limits in the 0.5.0 release notes still apply. Vendor reading was tested on real Thermo RAW files only. The viewer opens MS1 and MS2 spectra, not MS3 and higher.
+The limits in the 0.5.0 release notes still apply. Vendor reading was tested on real Thermo RAW files only. The viewer opens MS1 and MS2 spectra, not MS3 and higher. When two people edit the same project's sample table, the last save wins.

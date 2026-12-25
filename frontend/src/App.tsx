@@ -3,17 +3,15 @@ import type { ReactNode } from 'react'
 import { Navigate, Route, Routes } from 'react-router-dom'
 import { useAuth } from './auth/AuthContext'
 import { Layout } from './components/Layout'
-import { ActivityPage } from './pages/ActivityPage'
 import { Agents } from './pages/Agents'
 import { Automation } from './pages/Automation'
-import { Integrations } from './pages/Integrations'
 import { ImportRun } from './pages/ImportRun'
+import { Jobs } from './pages/Jobs'
 import { ExternalFiles } from './pages/ExternalFiles'
 import { Projects } from './pages/Library'
 import { Login } from './pages/Login'
 import { NotFound } from './pages/NotFound'
 import { Overview } from './pages/Overview'
-import { Processing } from './pages/Processing'
 import { ProjectMetadata } from './pages/ProjectMetadata'
 import { RunDetail } from './pages/RunDetail'
 import { Runs } from './pages/Runs'
@@ -36,12 +34,14 @@ export default function App() {
     <Route path="/runs/:runId/:tab?" element={<RunDetail />} />
     <Route path="/projects/:projectId/external" element={<ExternalFiles />} />
     <Route path="/projects/:projectId/metadata" element={<ProjectMetadata />} />
-    <Route path="/activity" element={<ActivityPage />} />
-    <Route path="/processing" element={<Processing />} />
-    <Route path="/agents" element={<AdminPage><Agents /></AdminPage>} />
+    <Route path="/jobs" element={<Jobs />} />
+    <Route path="/activity" element={<Navigate to="/jobs" replace />} />
+    <Route path="/processing" element={<Navigate to="/jobs" replace />} />
+    <Route path="/instruments" element={<AdminPage><Agents /></AdminPage>} />
+    <Route path="/agents" element={<Navigate to="/instruments" replace />} />
     <Route path="/automation" element={<AdminPage><Automation /></AdminPage>} />
     <Route path="/storage" element={<Storage />} />
-    <Route path="/integrations" element={<Integrations />} />
+    <Route path="/integrations" element={<Navigate to="/settings?tab=api" replace />} />
     <Route path="/settings" element={<SettingsPage />} />
     <Route path="*" element={<NotFound />} />
   </Routes></Layout>

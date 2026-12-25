@@ -6,7 +6,7 @@ This integration is local development work. No public release or remote deployme
 
 ## Configure a catalog agent
 
-Use a separate agent identity and state database for archive discovery. Keep an existing automatic uploader in its current mode. Register an agent from **Instrument agents**, then install the current acquisition agent source using the [agent guide](../services/agent/README.md).
+Use a separate agent identity and state database for archive discovery. Keep an existing automatic uploader in its current mode. Register an agent from **Instruments**, then install the current acquisition agent source using the [agent guide](../services/agent/README.md).
 
 Create a local TOML file outside the archive:
 
@@ -34,7 +34,7 @@ spectarr-agent --config /path/to/catalog-agent.toml --mode catalog
 
 Catalog mode polls for explicit requests. It does not continuously crawl the folder or enqueue automatic uploads. `--once` handles the currently pending work once. A verification that is still waiting for stability remains pending and needs a later poll. State and logs must remain outside the source roots.
 
-In a project's **External files** tab, register the same absolute path and assign this agent. Request a scan. The server cannot make the agent read a folder that is absent from its local allowlist. Root paths containing symlinks are rejected. Whole-filesystem roots and detected managed-storage roots are rejected. Configure archives separately from the managed library and agent state.
+In a project's **External files** tab, choose **Add folder**, enter the same absolute path, and pick this agent's computer. Then choose **Scan**. The server cannot make the agent read a folder that is absent from its local allowlist. Root paths containing symlinks are rejected. Whole-filesystem roots and detected managed-storage roots are rejected. Configure archives separately from the managed library and agent state.
 
 The folder is bound to one project and one agent. Overlapping roots on the same agent are rejected. Pausing tracking cancels pending requests. Cancellation does not revoke bytes already sent by an import in progress. A completed import retains its source task ID and catalog history.
 
@@ -58,13 +58,13 @@ Nested filesystems require separate roots. Partial, failed, canceled, and interr
 
 ## Verification, relocation, and import
 
-A scan records file metadata without hashing file contents. **Verify content** waits for the configured readiness policy, hashes every selected file or bundle member, and records the content revision. Verification detects a same-size edit even when its modification time is restored. Previously recorded revisions remain in history.
+A scan records file metadata without hashing file contents. **Check contents** waits for the configured readiness policy, hashes every selected file or bundle member, and records the content revision. Verification detects a same-size edit even when its modification time is restored. Previously recorded revisions remain in history.
 
 A `.d` or directory-shaped `.raw` is one acquisition. Its managed checksum includes the outer directory name. A separate `bundle-content-v1` fingerprint compares member names, sizes, and hashes without that outer name. It is used for relocation suggestions and never replaces the managed checksum.
 
-When a file moves, scan the old and new locations and verify the new candidate. Open the missing entry and choose **Find matching locations**. Confirm only when this is the same acquisition occurrence. Identical contents alone do not establish that two files represent the same acquisition. Confirming a relocation retains both location histories and the candidate's alias identity.
+When a file moves, scan the old and new locations and verify the new candidate. Open the missing entry and choose **Find where it moved**. Choose **It moved here** only when this is the same acquisition occurrence. Identical contents alone do not establish that two files represent the same acquisition. Confirming a relocation retains both location histories and the candidate's alias identity.
 
-Select an experiment and choose **Import verified revision** to copy that exact content into managed storage. The agent rehashes before transfer. The server validates the selected revision and destination and uses the existing resumable uploader. Changed content fails the request instead of substituting new bytes. Repeated transport attempts retain the same upload identity. The managed artifact records its external task, and that task links the external location and revision to the artifact.
+Select an experiment and choose **Import** to copy that exact content into managed storage. The agent rehashes before transfer. The server validates the selected revision and destination and uses the existing resumable uploader. Changed content fails the request instead of substituting new bytes. Repeated transport attempts retain the same upload identity. The managed artifact records its external task, and that task links the external location and revision to the artifact.
 
 Standalone sidecar-dependent formats can be inventoried but are not qualified for verification and import through this workflow. Thermo RAW, mzML, mzXML, MGF, MS2, and supported directory bundles are the initial qualified paths. A supported container shape does not guarantee that every vendor's contents can be scientifically parsed.
 

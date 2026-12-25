@@ -12,7 +12,13 @@ def file_lock(path: Path, *, exclusive: bool, blocking: bool = False):
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a+b") as handle:
         operation = fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH
-        fcntl.flock(handle.fileno(), operation | (0 if blocking else fcntl.LOCK_NB))
+        try:
+            fcntl.flock(handle.fileno(), operation | (0 if blocking else fcntl.LOCK_NB))
+        except PermissionError as error:
+            # Network shares (SMB) report a lock held elsewhere as "permission denied".
+            if blocking:
+                raise
+            raise BlockingIOError(error.errno, "Lock is held by another process") from error
         try:
             yield
         finally:

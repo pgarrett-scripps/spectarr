@@ -482,10 +482,22 @@ export interface Job {
   id: string
   kind: 'import' | 'ingest' | 'convert' | 'index' | 'verify' | 'extract_metadata' | 'preview'
   runName: string
+  runId?: string
+  projectId?: string
   status: 'queued' | 'running' | 'complete' | 'failed' | 'cancelled'
   progress: number
   detail: string
+  error?: string
   createdAt: string
+  finishedAt?: string
+}
+
+export type JobGroup = 'active' | 'failed' | 'finished'
+
+export interface JobPage {
+  items: Job[]
+  total: number
+  counts: Record<JobGroup | 'running', number>
 }
 
 export interface StorageLocation {
@@ -495,8 +507,18 @@ export interface StorageLocation {
   kind: 'filesystem' | 's3'
   usedBytes: number
   capacityBytes: number
+  freeBytes: number
   status: 'healthy' | 'warning' | 'offline'
   artifactCount: number
+  projects: StorageProject[]
+}
+
+export interface StorageProject {
+  projectId?: string
+  name: string
+  fileCount: number
+  originalBytes: number
+  generatedBytes: number
 }
 
 export interface SystemHealth {
@@ -516,6 +538,10 @@ export interface OverviewData {
     runs: number
     artifacts: number
     formatCounts: Record<string, number>
+  }
+  attention: {
+    failedJobs: number
+    unassignedRuns: number
   }
 }
 

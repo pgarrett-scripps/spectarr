@@ -602,3 +602,50 @@ async def test_cancel_queued_job_preserves_running_and_completed_work(client: As
     assert completed.status_code == 200
     assert (await client.post(f'/api/v1/jobs/{job_id}/cancel')).status_code == 409
     assert (await client.get(f'/api/v1/jobs/{job_id}')).json()['state'] == 'succeeded'
+
+
+async def test_job_page_groups_counts_and_bulk_actions(client: AsyncClient) -> None:
+    ids = [(await client.post('/api/v1/jobs', json={'kind': 'verify'})).json()['id'] for _ in range(4)]
+    for job_id, state in ((ids[0], 'failed'), (ids[1], 'succeeded')):
+        assert (await client.post(f'/api/v1/jobs/{job_id}/claim')).status_code == 200
+        assert (await client.patch(f'/api/v1/jobs/{job_id}', json={'state': state, 'error': 'broken' if state == 'failed' else None})).status_code == 200
+    assert (await client.post(f'/api/v1/jobs/{ids[3]}/claim')).status_code == 200
+
+    async def page(**params):
+        response = await client.get('/api/v1/jobs', params={'page': 'true', **params})
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    everything = await page(limit=3)
+    assert everything['total'] == 4 and everything['next_offset'] == 3
+    assert everything['counts'] == {'active': 2, 'failed': 1, 'finished': 1, 'running': 1}
+    active = await page(group='active')
+    assert [job['id'] for job in active['items']] == [ids[3], ids[2]]
+    assert active['counts'] == everything['counts']
+    assert (await page(search='nothing has this name'))['total'] == 0
+    # Workers still get the plain list.
+    assert len((await client.get('/api/v1/jobs', params={'claimable': 'true'})).json()) == 1
+
+    overview = (await client.get('/api/v1/overview')).json()
+    assert overview['attention'] == {'failedJobs': 1, 'unassignedRuns': 0}
+    assert (await client.post('/api/v1/jobs/retry-failed')).json() == {'count': 1}
+    assert (await page(group='failed'))['total'] == 0
+    assert (await client.post('/api/v1/jobs/cancel-queued')).json() == {'count': 2}
+    assert (await page())['counts'] == {'active': 1, 'failed': 0, 'finished': 3, 'running': 1}
+
+
+async def test_retrying_an_exhausted_job_gives_it_new_attempts(client: AsyncClient) -> None:
+    job_id = (await client.post('/api/v1/jobs', json={'kind': 'verify', 'max_attempts': 1})).json()['id']
+    assert (await client.post(f'/api/v1/jobs/{job_id}/claim')).status_code == 200
+    await client.patch(f'/api/v1/jobs/{job_id}', json={'state': 'failed', 'error': 'no'})
+    retried = await client.post(f'/api/v1/jobs/{job_id}/retry')
+    assert retried.status_code == 200 and retried.json()['attempts'] == 0
+    assert (await client.post(f'/api/v1/jobs/{job_id}/claim')).status_code == 200
+
+
+async def test_storage_reports_free_space_and_size_per_project(client: AsyncClient, hierarchy) -> None:
+    location = (await client.get('/api/v1/storage')).json()[0]
+    assert 0 < location['freeBytes'] <= location['capacityBytes']
+    assert location['usedBytes'] == sum(
+        project['originalBytes'] + project['generatedBytes'] for project in location['projects']
+    )

@@ -1,6 +1,6 @@
 import type { Run } from './types'
 
-export type RunDetailTab = 'summary' | 'spectra' | 'files' | 'processing' | 'provenance'
+export type RunDetailTab = 'summary' | 'spectra' | 'files'
 
 export function projectRunsPath(projectId: string, experimentId?: string) {
   const base = `/projects/${encodeURIComponent(projectId)}/runs`

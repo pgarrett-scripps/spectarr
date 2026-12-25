@@ -2,6 +2,8 @@
 
 This pass used the production frontend build with a disposable password-authenticated API, SQLite database, storage, extractor worker, and spectrum reader. No production data was changed.
 
+Page and control names below are those of the interface at the time. Version 0.6.0 reorganised the pages; the browser specs in `frontend/e2e` use the current names.
+
 ## Fixes
 
 - Long dialogs scroll within the viewport, keeping controls reachable with large profile and experiment lists.

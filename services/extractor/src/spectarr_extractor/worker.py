@@ -60,7 +60,7 @@ class HttpWorkerApi:
         worker_id: str,
         service_token: str | None = None,
         worker_token: str | None = None,
-        timeout_seconds: float = 60.0,
+        timeout_seconds: float = 300.0,
     ) -> None:
         self.base_url = base_url.rstrip("/")
         self.worker_id = worker_id
@@ -147,9 +147,11 @@ class LeaseHeartbeat:
             try:
                 self.api.post(f"/api/v1/jobs/{self.job_id}/heartbeat")
             except Exception as heartbeat_error:
-                self.error = heartbeat_error
-                self.lost_event.set()
-                return
+                if isinstance(heartbeat_error, ApiError) and 400 <= heartbeat_error.status < 500:
+                    self.error = heartbeat_error
+                    self.lost_event.set()
+                    return
+                # The API is busy or restarting. The lease outlives several missed heartbeats.
 
 
 class SpectrumCatalogPublisher:
@@ -404,7 +406,7 @@ def main() -> int:
         worker_id,
         os.getenv("SPECTARR_SERVICE_TOKEN") or os.getenv("SPECTARR_API_KEY"),
         os.getenv("SPECTARR_WORKER_TOKEN"),
-        float(os.getenv("SPECTARR_API_TIMEOUT", "60")),
+        float(os.getenv("SPECTARR_API_TIMEOUT", "300")),
     )
     worker = MetadataExtractionWorker(
         api,

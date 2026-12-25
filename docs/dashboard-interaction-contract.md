@@ -12,12 +12,16 @@ The dashboard must not present a state-changing control unless it calls a real A
 | Import run by upload | Project, experiment, sample, and run creation followed by `POST /api/v1/runs/{run_id}/artifacts/upload` |
 | Import run by server path | Project, experiment, sample, and run creation followed by `POST /api/v1/runs/{run_id}/artifacts/import` |
 | Download artifact | `GET /api/v1/artifacts/{artifact_id}/download` |
-| Generate mzML, mzXML, MGF, or MS2 | `POST /api/v1/runs/{run_id}/derivatives` |
-| Extract or re-extract metadata | `POST /api/v1/artifacts/{artifact_id}/extract` |
-| Retry failed job | `POST /api/v1/jobs/{job_id}/retry` |
-| Register instrument agent | `POST /api/v1/agents/register` |
+| Preview a conversion | `POST /api/v1/processing-batches/preview` |
+| Convert runs | `POST /api/v1/processing-batches` |
+| Index spectra | `POST /api/v1/artifacts/{artifact_id}/extract` |
+| Retry one failed job | `POST /api/v1/jobs/{job_id}/retry` |
+| Retry all failed jobs | `POST /api/v1/jobs/retry-failed` |
+| Cancel one queued job | `POST /api/v1/jobs/{job_id}/cancel` |
+| Cancel all queued jobs | `POST /api/v1/jobs/cancel-queued` |
+| Add instrument PC | `POST /api/v1/agents/register` |
 | Change agent upload destination | `PATCH /api/v1/agents/{agent_id}` |
-| Load instrument inbox | `GET /api/v1/inbox` |
+| Load inbox | `GET /api/v1/inbox` |
 | Move one or many runs | `POST /api/v1/runs/bulk-assignment` |
 | Create automation rule | `POST /api/v1/automation-rules` |
 | Enable or disable automation rule | `PATCH /api/v1/automation-rules/{rule_id}` |
@@ -39,18 +43,17 @@ The dashboard must not present a state-changing control unless it calls a real A
 | Delete webhook | `DELETE /api/v1/webhooks/{webhook_id}` |
 | Preview experiment deletion | `GET /api/v1/experiments/{experiment_id}/deletion-preview` |
 | Delete experiment | `DELETE /api/v1/experiments/{experiment_id}` with typed confirmation |
-| Preview reclaimable derivatives | `POST /api/v1/storage/reclaim/preview` |
-| Clear regenerable derivatives | `POST /api/v1/storage/reclaim` with typed confirmation |
+| Preview deleting converted files | `POST /api/v1/storage/reclaim/preview` |
+| Delete converted files | `POST /api/v1/storage/reclaim` after the preview shows what will be deleted |
 
 ## Client-only controls
 
 These controls have complete effects in the browser and do not claim to change server state:
 
 - Route navigation and modal open or close controls
-- Grid and list presentation switching
-- Run table filtering and project filter clearing
-- Activity view filtering
-- CSV generation from the currently loaded run list
+- Run and project table filtering and sorting
+- Job list filters, which repeat the job request with different parameters
+- CSV generation from the run list
 - Clipboard copy controls
 - Refresh controls that repeat the associated API request
 
