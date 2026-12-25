@@ -35,8 +35,8 @@ def select_run_extraction(run: Run) -> tuple[ExtractionResult | None, str]:
     candidates = [
         result for artifact in run.artifacts for result in artifact.extraction_results
         if result.result_type == "metadata" and (
-            normalized_run_metadata(result.payload)
-            or isinstance(result.payload.get("qc_summary"), dict) and result.payload["qc_summary"]
+            normalized_run_metadata(result.summary)
+            or isinstance(result.summary.get("qc_summary"), dict) and result.summary["qc_summary"]
         )
     ]
     # Prefer the earliest source with observations. A later derivative cannot
@@ -77,4 +77,4 @@ def run_metadata(run: Run, result: ExtractionResult | None) -> dict:
     # Earlier versions cached the last derivative's metrics on the run. Never
     # reuse those unscoped values, including when no eligible extraction exists.
     metadata = {key: value for key, value in (run.metadata_json or {}).items() if key not in METRIC_KEYS}
-    return {**metadata, **(normalized_run_metadata(result.payload) if result else {})}
+    return {**metadata, **(normalized_run_metadata(result.summary) if result else {})}

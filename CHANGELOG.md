@@ -2,6 +2,12 @@
 
 All notable changes to Spectarr will be documented in this file. Releases follow Semantic Versioning.
 
+## 0.5.1 - 2026-12-24
+
+- Load the run list, inbox, and overview without reading full extraction results. On a library of 303 runs, a 50-run page took 0.16 seconds instead of 2.6 and shrank from 7.1 MB to 0.25 MB.
+- Store a small summary beside each extraction result. A database migration fills it in for existing runs.
+- API clients: run lists return large extraction values, such as chromatogram previews, as null. `GET /runs/{run_id}` still returns the full payload.
+
 ## 0.5.0 - 2026-12-24
 
 - Convert every format with [rawbridge](https://github.com/pgarrett-scripps/rawbridge), an open-source converter built into the image. ProteoWizard, the separate converter containers, and the Docker socket mount are gone.

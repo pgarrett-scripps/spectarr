@@ -831,7 +831,7 @@ def list_runs(
 def list_inbox(request: Request, session: SessionDep) -> list[dict]:
     statement = select(Run).where(
         Run.assignment_status == "needs_assignment", visibility(request.state.principal, Run)
-    ).order_by(Run.created_at.desc(), Run.id)
+    ).options(*run_view_options()).order_by(Run.created_at.desc(), Run.id)
     return [run_view(run) for run in session.scalars(statement)]
 
 
@@ -860,12 +860,12 @@ def assign_run(
     storage: StorageDep,
 ) -> dict:
     run = fetch_or_404(session, Run, run_id)
-    return run_view(assign_runs(session, storage, request, [run], payload.experiment_id, payload.sample_id)[0])
+    return run_view(assign_runs(session, storage, request, [run], payload.experiment_id, payload.sample_id)[0], full=True)
 
 
 @router.get("/runs/{run_id}", tags=["runs"])
 def get_run(run_id: str, session: SessionDep) -> dict:
-    return run_view(fetch_or_404(session, Run, run_id))
+    return run_view(fetch_or_404(session, Run, run_id), full=True)
 
 
 @router.post("/recipes", response_model=RecipeRead, status_code=status.HTTP_201_CREATED, tags=["processing"])
@@ -2190,7 +2190,8 @@ def run_view_options() -> tuple:
     )
 
 
-def run_view(run: Run) -> dict:
+def run_view(run: Run, *, full: bool = False) -> dict:
+    """Describe a run. Only a single-run view includes the full extraction payload."""
     artifacts = list(run.artifacts)
     source = next(
         (
@@ -2301,7 +2302,7 @@ def run_view(run: Run) -> dict:
                 "extractor": latest_extraction.extractor,
                 "extractor_version": latest_extraction.extractor_version,
                 "result_type": latest_extraction.result_type,
-                "payload": latest_extraction.payload,
+                "payload": latest_extraction.payload if full else latest_extraction.summary,
                 "warnings": latest_extraction.warnings,
                 "created_at": latest_extraction.created_at.isoformat(),
                 "updated_at": latest_extraction.updated_at.isoformat(),
