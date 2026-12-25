@@ -6,9 +6,10 @@ from datetime import datetime, timezone
 from typing import Any
 
 from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Index, JSON, String, Text, UniqueConstraint
-from sqlalchemy.orm import Mapped, mapped_column, relationship
+from sqlalchemy.orm import Mapped, mapped_column, relationship, validates
 
 from .database import Base
+from .extraction_summary import summarize_payload
 
 
 def new_id() -> str:
@@ -300,7 +301,8 @@ class Artifact(TimestampMixin, Base):
     sha256: Mapped[str] = mapped_column(String(64), nullable=False)
     bundle_manifest: Mapped[dict[str, Any] | None] = mapped_column(JSON)
     recipe_fingerprint: Mapped[str | None] = mapped_column(String(64), index=True)
-    metadata_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
+    # Holds the full latest extraction, so load it only where it is used.
+    metadata_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False, deferred=True)
     immutable: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
 
     run: Mapped[Run] = relationship(back_populates="artifacts")
@@ -487,10 +489,17 @@ class ExtractionResult(TimestampMixin, Base):
     extractor: Mapped[str] = mapped_column(String(255), nullable=False)
     extractor_version: Mapped[str] = mapped_column(String(100), nullable=False)
     result_type: Mapped[str] = mapped_column(String(100), nullable=False)
-    payload: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
+    payload: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, deferred=True)
     warnings: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
+    # The payload without its large values. Run lists and manifests read this.
+    summary: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, server_default="{}", nullable=False)
 
     artifact: Mapped[Artifact] = relationship(back_populates="extraction_results")
+
+    @validates("payload")
+    def update_summary(self, _key: str, payload: dict[str, Any]) -> dict[str, Any]:
+        self.summary = summarize_payload(payload)
+        return payload
 
 
 class SpectrumCatalog(TimestampMixin, Base):

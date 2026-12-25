@@ -278,3 +278,75 @@ async def test_run_page_loads_related_data_with_bounded_query_count(client, hier
     assert response.status_code == 200
     assert len(response.json()['items']) == 50
     assert len(queries) < 15
+
+
+async def test_run_lists_never_read_or_send_full_extraction_payloads(client, hierarchy):
+    from sqlalchemy import event, select
+    from spectarr.database import engine
+    from spectarr.models import ArtifactRole, ArtifactState, ExtractionResult
+
+    points = [{'retention_time_seconds': index, 'intensity': index} for index in range(3000)]
+    payload = {'spectrum_count': 7, 'qc_summary': {
+        'spectra_by_ms_level': {'1': 2, '2': 5}, 'acquisition_duration_seconds': 120,
+        'chromatogram_preview': {'tic': points}, 'dia': {'window_count': 3, 'windows': points}}}
+    with SessionLocal() as session:
+        for index in range(20):
+            run = Run(experiment_id=hierarchy['experiment_id'], name=f'Large {index}', assignment_status='needs_assignment')
+            artifact = Artifact(run=run, role=ArtifactRole.SOURCE, state=ArtifactState.READY, format='RAW',
+                original_filename=f'{index}.raw', storage_key=f'large-{index}', byte_size=0, sha256='0' * 64,
+                metadata_json={'latest_extraction': payload})
+            session.add(ExtractionResult(artifact=artifact, schema_version='1.0', extractor='fixture',
+                extractor_version='1', result_type='metadata', payload=payload))
+        session.commit()
+        run_id = session.scalar(select(Run.id).where(Run.name == 'Large 0'))
+    queries = []
+    def record_query(_conn, _cursor, statement, _parameters, _context, _many):
+        queries.append(statement)
+    event.listen(engine, 'before_cursor_execute', record_query)
+    try:
+        responses = [await client.get('/api/v1' + path) for path in ('/runs?page=true&limit=50', '/inbox', '/overview')]
+    finally:
+        event.remove(engine, 'before_cursor_execute', record_query)
+    assert not [query for query in queries if 'extraction_results.payload' in query or 'artifacts.metadata_json' in query]
+    assert len(queries) < 60
+    for response in responses:
+        assert response.status_code == 200
+        assert len(response.content) < 100_000
+        data = response.json()
+        rows = data if isinstance(data, list) else data.get('items') or data['runs']
+        row = next(row for row in rows if row['name'].startswith('Large'))
+        assert (row['spectraCount'], row['ms2Count'], row['durationMinutes']) == (7, 5, 2)
+        summary = row['latest_extraction']['payload']['qc_summary']
+        assert summary['chromatogram_preview'] == {'tic': None}
+        assert summary['dia'] == {'window_count': 3, 'windows': None}
+    detail = (await client.get(f'/api/v1/runs/{run_id}')).json()
+    assert detail['latest_extraction']['payload'] == payload
+
+
+def test_migration_summarizes_existing_payloads_without_changing_them(tmp_path):
+    import json
+    import sqlite3
+    from alembic import command
+    from alembic.config import Config
+    from spectarr.extraction_summary import summarize_payload
+    from spectarr.migrations import migration_root
+
+    path = tmp_path / 'library.db'
+    config = Config()
+    config.set_main_option('script_location', str(migration_root() / 'alembic'))
+    config.set_main_option('sqlalchemy.url', f'sqlite:///{path}')
+    command.upgrade(config, '0015')
+    payload = {'spectrum_count': 7, 'qc_summary': {'ms2_count': 5, 'chromatogram_preview': {'tic': list(range(3000))}}}
+    old = '2026-01-01 00:00:00'
+    database = sqlite3.connect(path)
+    database.execute('INSERT INTO extraction_results (id, artifact_id, schema_version, extractor, extractor_version, result_type, '
+        'payload, warnings, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        ('result', 'artifact', '1.0', 'fixture', '1', 'metadata', json.dumps(payload), '[]', old, old))
+    database.commit()
+    command.upgrade(config, 'head')
+    stored, summary, updated = database.execute('SELECT payload, summary, updated_at FROM extraction_results').fetchone()
+    database.close()
+    assert json.loads(stored) == payload
+    assert json.loads(summary) == summarize_payload(payload)
+    assert json.loads(summary)['qc_summary'] == {'ms2_count': 5, 'chromatogram_preview': {'tic': None}}
+    assert updated == old
