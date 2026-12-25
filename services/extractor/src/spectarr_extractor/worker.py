@@ -147,9 +147,11 @@ class LeaseHeartbeat:
             try:
                 self.api.post(f"/api/v1/jobs/{self.job_id}/heartbeat")
             except Exception as heartbeat_error:
-                self.error = heartbeat_error
-                self.lost_event.set()
-                return
+                if isinstance(heartbeat_error, ApiError) and 400 <= heartbeat_error.status < 500:
+                    self.error = heartbeat_error
+                    self.lost_event.set()
+                    return
+                # The API is busy or restarting. The lease outlives several missed heartbeats.
 
 
 class SpectrumCatalogPublisher:

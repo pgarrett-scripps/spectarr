@@ -14,7 +14,7 @@ class Base(DeclarativeBase):
 
 def make_engine(database_url: str):
     connect_args = (
-        {"check_same_thread": False, "timeout": 10}
+        {"check_same_thread": False, "timeout": 30}
         if database_url.startswith("sqlite")
         else {}
     )
@@ -26,7 +26,7 @@ def make_engine(database_url: str):
             cursor.execute("PRAGMA foreign_keys=ON")
             cursor.execute("PRAGMA journal_mode=WAL")
             cursor.execute("PRAGMA synchronous=FULL")
-            cursor.execute("PRAGMA busy_timeout=10000")
+            cursor.execute("PRAGMA busy_timeout=30000")
             cursor.close()
     return created_engine
 

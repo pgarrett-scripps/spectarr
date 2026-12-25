@@ -237,8 +237,11 @@ class ApiConversionWorker:
                     if isinstance(error, WorkerApiError) and error.status == 409:
                         # The job was cancelled and retried, or another worker claimed it.
                         cancelled.set()
-                    else:
+                    elif isinstance(error, WorkerApiError) and 400 <= error.status < 500:
                         heartbeat_errors.append(error)
+                    else:
+                        # The API is busy or restarting. The lease outlives several missed heartbeats.
+                        continue
                     stopped.set()
 
         def report_progress(_phase: str, converter_progress: float) -> None:

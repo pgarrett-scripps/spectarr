@@ -11,7 +11,10 @@ All notable changes to Spectarr will be documented in this file. Releases follow
 - Let a failed job be retried after it has used all its attempts.
 - Move API access and webhooks to Settings. Rename Agents to Instruments.
 - Merge the run's Processing and Provenance tabs into Overview and Files.
-- Give metadata and conversion workers five minutes to save results instead of one. Large files on slow storage no longer fail with "timed out".
+- Replace a run's old spectrum index in small steps. On slow storage this used to block every other change for up to half a minute, and indexing jobs failed with "Extraction lease was lost".
+- Keep indexing and conversion jobs alive when one keep-alive request fails.
+- Give metadata and conversion workers five minutes to save results instead of one, so large files on slow storage no longer fail with "timed out".
+- Write server errors to the container log again. Startup used to silence them.
 - Skip storage maintenance while a file is in use on a Windows or NAS share, instead of reporting a permission error.
 - API clients: `GET /storage` adds `freeBytes` and `projects`, `GET /overview` adds `attention`, `GET /jobs` accepts `page`, `group`, and `search`, and `POST /jobs/retry-failed` and `POST /jobs/cancel-queued` are new.
 

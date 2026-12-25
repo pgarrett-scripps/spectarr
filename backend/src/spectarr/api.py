@@ -6,6 +6,7 @@ import secrets
 import shutil
 import base64
 import binascii
+import time
 from collections import Counter
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -1105,6 +1106,46 @@ def _active_spectrum_catalog(session: Session, artifact_id: str) -> SpectrumCata
     )
 
 
+SPECTRUM_DELETE_BATCH = 1000
+
+
+def _delete_spectrum_entries(session: Session, catalog_id: str) -> None:
+    """Delete rows in small transactions. SQLite allows one writer, so one long delete blocks every other write."""
+    while True:
+        entry_ids = list(
+            session.scalars(
+                select(SpectrumCatalogEntry.id)
+                .where(SpectrumCatalogEntry.catalog_id == catalog_id)
+                .limit(SPECTRUM_DELETE_BATCH)
+            )
+        )
+        if not entry_ids:
+            return
+        session.execute(
+            delete(SpectrumCatalogEntry)
+            .where(SpectrumCatalogEntry.id.in_(entry_ids))
+            .execution_options(synchronize_session=False)
+        )
+        session.commit()
+        if len(entry_ids) == SPECTRUM_DELETE_BATCH:
+            time.sleep(0.05)  # Let a waiting writer in.
+
+
+def _delete_unused_spectrum_catalogs(session: Session, artifact_id: str) -> None:
+    unused = list(
+        session.scalars(
+            select(SpectrumCatalog.id).where(
+                SpectrumCatalog.artifact_id == artifact_id,
+                SpectrumCatalog.status.in_(["building", "failed"]),
+            )
+        )
+    )
+    for catalog_id in unused:
+        _delete_spectrum_entries(session, catalog_id)
+        session.execute(delete(SpectrumCatalog).where(SpectrumCatalog.id == catalog_id))
+        session.commit()
+
+
 def _spectrum_catalog_view(catalog: SpectrumCatalog) -> dict:
     return {
         "id": catalog.id,
@@ -1195,21 +1236,7 @@ def begin_spectrum_catalog(
     _worker_auth: WorkerAuthDep,
 ) -> dict:
     artifact = fetch_or_404(session, Artifact, artifact_id)
-    stale_ids = select(SpectrumCatalog.id).where(
-        SpectrumCatalog.artifact_id == artifact_id,
-        SpectrumCatalog.status.in_(["building", "failed"]),
-    )
-    session.execute(
-        delete(SpectrumCatalogEntry).where(
-            SpectrumCatalogEntry.catalog_id.in_(stale_ids)
-        )
-    )
-    session.execute(
-        delete(SpectrumCatalog).where(
-            SpectrumCatalog.artifact_id == artifact_id,
-            SpectrumCatalog.status.in_(["building", "failed"]),
-        )
-    )
+    _delete_unused_spectrum_catalogs(session, artifact_id)
     catalog = SpectrumCatalog(
         artifact_id=artifact_id,
         extractor=payload.extractor,
@@ -1283,24 +1310,19 @@ def complete_spectrum_catalog(
             status.HTTP_409_CONFLICT,
             f"Spectrum catalog contains {actual_count} rows, expected {payload.spectrum_count}",
         )
-    old_ids = select(SpectrumCatalog.id).where(
-        SpectrumCatalog.artifact_id == artifact_id,
-        SpectrumCatalog.status == "ready",
-        SpectrumCatalog.id != catalog.id,
-    )
     session.execute(
-        delete(SpectrumCatalogEntry).where(SpectrumCatalogEntry.catalog_id.in_(old_ids))
-    )
-    session.execute(
-        delete(SpectrumCatalog).where(
+        update(SpectrumCatalog)
+        .where(
             SpectrumCatalog.artifact_id == artifact_id,
             SpectrumCatalog.status == "ready",
             SpectrumCatalog.id != catalog.id,
         )
+        .values(status="failed", error="Replaced by a newer index")
     )
     catalog.status = "ready"
     catalog.spectrum_count = actual_count
     session.commit()
+    _delete_unused_spectrum_catalogs(session, artifact_id)
     session.refresh(catalog)
     return _spectrum_catalog_view(catalog)
 
@@ -1321,13 +1343,11 @@ def fail_spectrum_catalog(
         raise HTTPException(status.HTTP_404_NOT_FOUND, "SpectrumCatalog not found")
     if catalog.status != "building":
         raise HTTPException(status.HTTP_409_CONFLICT, "Spectrum catalog is not building")
-    session.execute(
-        delete(SpectrumCatalogEntry).where(SpectrumCatalogEntry.catalog_id == catalog.id)
-    )
     catalog.status = "failed"
     catalog.error = payload.error
     catalog.spectrum_count = 0
     session.commit()
+    _delete_spectrum_entries(session, catalog.id)
     session.refresh(catalog)
     return _spectrum_catalog_view(catalog)
 

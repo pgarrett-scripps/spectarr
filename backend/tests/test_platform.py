@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 import os
 from pathlib import Path
 
@@ -1033,7 +1034,9 @@ def test_legacy_schema_is_adopted_without_data_loss(tmp_path: Path) -> None:
             (now, now),
         )
     legacy.dispose()
+    server_log = logging.getLogger("uvicorn.error")
     upgrade_database(database_url)
+    assert not server_log.disabled, "migrations must not silence the server's error log"
     migrated = create_engine(database_url)
     with migrated.connect() as connection:
         assert connection.exec_driver_sql("SELECT name FROM projects WHERE id='p1'").scalar_one() == "Legacy"

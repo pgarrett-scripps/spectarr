@@ -5,8 +5,11 @@ from typing import Any
 import httpx
 import pytest
 from httpx import AsyncClient
+from sqlalchemy import select
 from spectarr.api import get_spectrum_reader
+from spectarr.database import SessionLocal
 from spectarr.main import app
+from spectarr.models import SpectrumCatalog, SpectrumCatalogEntry
 from spectarr.spectrum_reader import SpectrumReaderClient, SpectrumReaderError
 
 pytestmark = pytest.mark.anyio
@@ -231,6 +234,28 @@ async def test_persistent_catalog_filters_pages_and_reads_selected_row(
     assert reader.requests[0]["native_id"] == "scan=11"
     assert selected.json()["metadata"]["scan_number"] == 11
     assert selected.json()["metadata"]["native_id"] == "scan=11"
+
+
+async def test_new_catalog_replaces_the_old_one_in_small_batches(
+    client: AsyncClient, hierarchy: dict[str, str], monkeypatch
+) -> None:
+    monkeypatch.setattr("spectarr.api.SPECTRUM_DELETE_BATCH", 2)
+    artifact = await upload_mgf(client, hierarchy["run_id"])
+    base = f"/api/v1/artifacts/{artifact['id']}/spectrum-catalogs"
+    for version in ("1", "2"):
+        started = await client.post(base, json={"extractor": "test", "extractor_version": version})
+        assert started.status_code == 201, started.text
+        catalog_id = started.json()["id"]
+        entries = [{"ordinal": n, "ms_level_index": n, "ms_level": 2} for n in range(5)]
+        await client.post(f"{base}/{catalog_id}/entries", json={"entries": entries})
+        completed = await client.post(f"{base}/{catalog_id}/complete", json={"spectrum_count": 5})
+        assert completed.status_code == 200, completed.text
+
+    active = await client.get(f"/api/v1/artifacts/{artifact['id']}/spectrum-catalog")
+    assert (active.json()["id"], active.json()["status"]) == (catalog_id, "ready")
+    with SessionLocal() as session:
+        assert session.scalars(select(SpectrumCatalog.id)).all() == [catalog_id]
+        assert set(session.scalars(select(SpectrumCatalogEntry.catalog_id))) == {catalog_id}
 
 
 async def test_persistent_catalog_rejects_invalid_completion_count(

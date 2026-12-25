@@ -133,6 +133,21 @@ class WorkerTests(unittest.TestCase):
         heartbeats = [path for path, _ in api.posts if path.endswith("/heartbeat")]
         self.assertGreaterEqual(len(heartbeats), 1)
 
+    def test_heartbeat_survives_a_busy_api_but_not_a_lost_lease(self) -> None:
+        api = MagicMock()
+        api.post.side_effect = [ApiError(500, "Internal Server Error"), TimeoutError("timed out"), *[None] * 1000]
+        with LeaseHeartbeat(api, "job-1", interval_seconds=0.01) as heartbeat:
+            time.sleep(0.1)
+            heartbeat.ensure_lease()
+        self.assertGreater(api.post.call_count, 2)
+
+        api = MagicMock()
+        api.post.side_effect = ApiError(409, "Job is not leased to this worker")
+        with LeaseHeartbeat(api, "job-1", interval_seconds=0.01) as heartbeat:
+            self.assertTrue(heartbeat.lost_event.wait(5))
+            with self.assertRaises(RuntimeError):
+                heartbeat.ensure_lease()
+
 
 if __name__ == "__main__":
     unittest.main()
