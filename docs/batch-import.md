@@ -1,10 +1,10 @@
 # Batch import
 
-Open **Import run** from a project, or **Import data** from the overview. A project opened before import stays selected. For public PRIDE datasets, choose **Online repository (PRIDE)** and follow the [online dataset import guide](online-dataset-import.md). The instructions below describe browser uploads and server paths.
+Choose **Import runs** in a project or on the overview. From a project, that project stays selected. For public PRIDE datasets, choose **PRIDE** and follow the [online dataset import guide](online-dataset-import.md). The instructions below describe browser uploads and server paths.
 
 1. Choose the destination project and experiment. Existing names are reused. New names create the destination when importing starts.
-2. Select multiple source files. You can select more files to extend the queue. Alternatively, choose server paths, enter one allowlisted path per line, and select **Add paths**. A batch may contain both files and paths.
-3. Review the queue. Each acquisition starts with its filename as the run and sample name, excluding recognized format extensions. Edit individual names or apply one sample to every row. A run name pattern supports `{name}` and `{index}`, for example `cohort-{index}-{name}`. Select **Apply run names** to preview the result before importing.
+2. Select multiple source files. You can select more files to extend the queue. Alternatively, choose **Server folder path**, enter one allowlisted path per line, and select **Add paths**. A batch may contain both files and paths.
+3. Review the queue. Each acquisition starts with its filename as the run and sample name, excluding recognized format extensions. Edit individual names, or choose **Rename all** to set a run name pattern or one sample for every row. The pattern supports `{name}` and `{index}`, for example `cohort-{index}-{name}`. Select **Apply** to see the result before importing.
 4. Remove unwanted sources, then select **Import N runs**.
 5. Follow each item through preparation, upload, and source registration. Failed items retain their error message while the rest of the queue continues. Use an individual **Retry** button or **Retry failed** after correcting the underlying connection, storage, or permissions problem.
 6. Open an imported run or select **View project runs** when the batch finishes.

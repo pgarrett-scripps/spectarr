@@ -5,11 +5,11 @@
 ## Try the included sample
 
 1. Download [demo.mgf](https://raw.githubusercontent.com/pgarrett-scripps/spectarr/main/examples/demo.mgf) to your computer. The release archive also includes it in `examples/`. It contains two small synthetic spectra for exploring the interface.
-2. Choose **Import data** from the overview.
-3. Enter a project such as `My first project` and an experiment such as `Demo`. Select `demo.mgf` under **Source files**.
+2. Choose **Import runs** from the overview.
+3. Drop `demo.mgf` onto the page. Enter a project such as `My first project` and an experiment such as `Demo`.
 4. Review the run and sample names, then choose **Import 1 run**.
-5. Follow the link to the imported run. Open **Spectra** after metadata extraction finishes. Choose a spectrum row to inspect its peaks.
-6. Open **Files** to download the original or locate its managed path. **Processing** and **Provenance** show what happened to the run.
+5. Open the imported run, then its **Spectra** tab. The scans appear once the file is indexed. Choose a scan to see its peaks.
+6. Open **Files** to download the original, copy its server path, or convert it.
 
 Importing a small open-format fixture checks the basic workflow. It does not qualify vendor conversion or instrument collection.
 

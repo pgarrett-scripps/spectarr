@@ -27,42 +27,38 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-function openLocation() {
-  const rendered = render(<ArtifactLocation artifactId="artifact-1" />)
-  const details = rendered.container.querySelector('details')!
-  details.open = true
-  fireEvent(details, new Event('toggle'))
-}
-
 describe('file locations', () => {
-  it('checks storage only when opened and copies an explicitly labeled server path', async () => {
+  it('shows and copies the server path and checksum', async () => {
     vi.mocked(api.artifactAccess).mockResolvedValue(access)
     const writeText = vi.fn().mockResolvedValue(undefined)
     vi.stubGlobal('navigator', { clipboard: { writeText } })
-    const rendered = render(<ArtifactLocation artifactId="artifact-1" />)
-    expect(api.artifactAccess).not.toHaveBeenCalled()
-    const details = rendered.container.querySelector('details')!
-    details.open = true
-    fireEvent(details, new Event('toggle'))
+    render(<ArtifactLocation artifactId="artifact-1" />)
     expect(await screen.findByText(access.server_path!)).toBeInTheDocument()
-    expect(screen.getByText(/Server paths may be inside a container/)).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: 'Copy server path' }))
+    expect(screen.getByText('abc123')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Copy Server path' }))
     await waitFor(() => expect(writeText).toHaveBeenCalledWith(access.server_path))
-    expect(await screen.findByRole('button', { name: 'Copied server path' })).toBeInTheDocument()
+    expect(await screen.findByRole('status')).toHaveTextContent('Copied')
   })
 
-  it('explains bundles and avoids offering a nonexistent path', async () => {
-    vi.mocked(api.artifactAccess).mockResolvedValue({ ...access, is_directory: true, availability: 'missing', server_path: null, download_url: null })
-    openLocation()
-    expect(await screen.findByText('Stored content is missing')).toBeInTheDocument()
-    expect(screen.getByText(/Bundle downloads are not supported/)).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'Copy server path' })).not.toBeInTheDocument()
+  it('says how to copy when the browser blocks the clipboard', async () => {
+    vi.mocked(api.artifactAccess).mockResolvedValue(access)
+    vi.stubGlobal('navigator', {})
+    render(<ArtifactLocation artifactId="artifact-1" />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Copy Server path' }))
+    expect(await screen.findByRole('status')).toHaveTextContent('Select the text to copy it')
+  })
+
+  it('reports a missing file without offering a path', async () => {
+    vi.mocked(api.artifactAccess).mockResolvedValue({ ...access, availability: 'missing', server_path: null, download_url: null })
+    render(<ArtifactLocation artifactId="artifact-1" />)
+    expect(await screen.findByText('This file is missing from storage.')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Copy Server path' })).not.toBeInTheDocument()
   })
 
   it('shows an API error without inventing a path', async () => {
     vi.mocked(api.artifactAccess).mockRejectedValue(new Error('File lookup failed'))
-    openLocation()
+    render(<ArtifactLocation artifactId="artifact-1" />)
     expect(await screen.findByText('File lookup failed')).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'Copy server path' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Copy Server path' })).not.toBeInTheDocument()
   })
 })

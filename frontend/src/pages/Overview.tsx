@@ -1,11 +1,11 @@
-import { ArrowRight, Plus } from 'lucide-react'
+import { ArrowRight, CircleAlert, Inbox, Plus } from 'lucide-react'
 import { Link } from 'react-router-dom'
 import { api } from '../api/client'
 import { useResource } from '../api/useResource'
 import { useAuth } from '../auth/AuthContext'
-import { formatBytes, formatRelativeDate, JobStatusBadge, RunStatusBadge } from '../components/Data'
+import { formatBytes, formatRelativeDate, RunStatusBadge } from '../components/Data'
 import { ApiErrorBanner, EmptyState, LoadingState, PageHeader, Panel } from '../components/Page'
-import { projectRunsPath, runPath } from '../navigation'
+import { importRunPath, projectRunsPath, runPath } from '../navigation'
 import type { OverviewData } from '../types'
 
 export function Overview() {
@@ -13,52 +13,36 @@ export function Overview() {
   const auth = useAuth()
   const canImport = auth.user?.role === 'admin' || auth.user?.role === 'operator'
   const data = resource.data
-  const totalBytes = data?.storage.reduce((sum, item) => sum + item.usedBytes, 0) ?? 0
-  const recentJobs = data?.jobs.slice(0, 4) ?? []
+  const spectarrBytes = data?.storage.reduce((sum, item) => sum + item.usedBytes, 0) ?? 0
+  const failed = data?.attention.failedJobs ?? 0
+  const unassigned = data?.attention.unassignedRuns ?? 0
 
   return <>
-    <PageHeader title="Spectarr overview" description="Your acquisitions, research projects, and recent processing."
-      actions={canImport ? <Link className="button button-primary" to="/runs/import"><Plus size={16} /> Import data</Link> : undefined} />
+    <PageHeader title="Overview" actions={canImport ? <Link className="button button-primary" to={importRunPath()}><Plus size={16} /> Import runs</Link> : undefined} />
     {resource.error && <ApiErrorBanner message={resource.error} onRetry={resource.refresh} />}
-    {!data && !resource.error && <LoadingState label="Loading library overview" />}
+    {!data && !resource.error && <LoadingState label="Loading overview" />}
     {data && <>
-      <dl className="library-summary" aria-label="Library summary">
-        <div><dt>Acquisitions</dt><dd>{data.stats.runs.toLocaleString()}</dd></div>
-        <div><dt>Files</dt><dd>{data.stats.artifacts.toLocaleString()}</dd><small>Sources and derivatives</small></div>
-        <div><dt>Cataloged data</dt><dd>{formatBytes(totalBytes)}</dd><small>Logical file size</small></div>
-        <div><dt>Processing</dt><dd>{data.health.queueDepth.toLocaleString()}</dd><small>Queued or running jobs</small></div>
-      </dl>
-      <div className="research-overview">
-        <div>
-          <Panel title="Recent acquisitions" subtitle="Most recently imported runs" actions={<Link className="text-link" to="/runs">All runs <ArrowRight size={14} /></Link>}>
-            {data.runs.length > 0 ? <div className="table-scroll" role="region" aria-label="Recent acquisitions table" tabIndex={0}><table className="recent-runs-table">
-              <caption className="sr-only">Recently imported acquisitions</caption>
-              <thead><tr><th scope="col">Run</th><th scope="col">Project</th><th scope="col">Status</th><th scope="col">Imported</th></tr></thead>
-              <tbody>{data.runs.slice(0, 6).map(run => <tr key={run.id}>
-                <td><Link className="primary-cell" to={runPath(run)}><span><strong>{run.name}</strong><small>{run.sampleName} · {run.sourceFormat}</small></span></Link></td>
-                <td>{run.projectId ? <Link className="quiet-link" to={projectRunsPath(run.projectId)}>{run.projectName}</Link> : run.projectName}</td>
-                <td><RunStatusBadge status={run.status} /></td>
-                <td className="muted-cell"><time dateTime={run.importedAt} title={new Date(run.importedAt).toLocaleString()}>{formatRelativeDate(run.importedAt)}</time></td>
-              </tr>)}</tbody>
-            </table></div> : <EmptyState title="Begin with a research project" description={canImport ? 'Create a project to group related experiments, then import your acquisitions.' : 'Projects and acquisitions shared with you will appear here.'} />}
-          </Panel>
-          <Panel title="Research projects" actions={<Link className="text-link" to="/projects">All projects <ArrowRight size={14} /></Link>}>
-            {data.projects.filter(project => !project.systemKey).length ? <div className="project-register">{data.projects.filter(project => !project.systemKey).slice(0, 4).map(project => <Link key={project.id} to={projectRunsPath(project.id)}>
-              <span><strong>{project.name}</strong><small>{project.description || 'No description'}</small></span><span>{project.runCount} {project.runCount === 1 ? 'run' : 'runs'}<ArrowRight size={14} /></span>
-            </Link>)}</div> : <div className="panel-note">No research projects yet. <Link className="quiet-link" to="/projects">Open projects</Link></div>}
-          </Panel>
-        </div>
-        <aside>
-          <Panel title="Recent processing" subtitle={data.health.queueDepth ? `${data.health.queueDepth} jobs queued or running` : 'No jobs queued or running'} actions={<Link className="text-link" to="/processing">View <ArrowRight size={14} /></Link>}>
-            {recentJobs.length ? <ol className="processing-register">{recentJobs.map(job => <li key={job.id}>
-              <div><strong>{job.runName}</strong><JobStatusBadge status={job.status} /></div>
-              <p>{job.detail === 'extract_metadata' ? 'Metadata and spectrum catalog' : job.detail}</p>
-              <time dateTime={job.createdAt}>{formatRelativeDate(job.createdAt)}</time>
-            </li>)}</ol> : <p className="panel-note">Extraction and conversion jobs will appear here after import.</p>}
-          </Panel>
-          <div className="workspace-note"><h2>A record of your research data</h2><p>Each run keeps its source files, generated formats, and provenance together.</p><Link className="quiet-link" to="/projects">Browse the library <ArrowRight size={14} /></Link></div>
-        </aside>
-      </div>
+      {(failed > 0 || unassigned > 0) && <ul className="attention-list" aria-label="Needs attention">
+        {failed > 0 && <li><Link to="/jobs?show=failed"><CircleAlert size={17} aria-hidden="true" /><span>{failed.toLocaleString()} failed {failed === 1 ? 'job' : 'jobs'}</span><ArrowRight size={15} aria-hidden="true" /></Link></li>}
+        {unassigned > 0 && <li><Link to="/inbox"><Inbox size={17} aria-hidden="true" /><span>{unassigned.toLocaleString()} {unassigned === 1 ? 'run needs' : 'runs need'} a project</span><ArrowRight size={15} aria-hidden="true" /></Link></li>}
+      </ul>}
+      <ul className="overview-counts" aria-label="Library">
+        <li><Link to="/runs"><strong>{data.stats.runs.toLocaleString()}</strong><span>{data.stats.runs === 1 ? 'Run' : 'Runs'}</span></Link></li>
+        <li><Link to="/jobs?show=active"><strong>{data.health.queueDepth.toLocaleString()}</strong><span>Active {data.health.queueDepth === 1 ? 'job' : 'jobs'}</span></Link></li>
+        <li><Link to="/storage"><strong>{formatBytes(spectarrBytes)}</strong><span>Stored</span></Link></li>
+      </ul>
+      {data.runs.length === 0 ? <EmptyState title="No runs yet" /> : <Panel title="Latest runs" className="table-panel" actions={<Link className="text-link" to="/runs">All runs <ArrowRight size={14} /></Link>}>
+        <div className="table-scroll" role="region" aria-label="Latest runs table" tabIndex={0}><table className="recent-runs-table">
+          <caption className="sr-only">Latest runs</caption>
+          <thead><tr><th scope="col">Run</th><th scope="col" className="wide-only">Project</th><th scope="col">Status</th><th scope="col" className="wide-only">Added</th></tr></thead>
+          <tbody>{data.runs.map(run => <tr key={run.id}>
+            <td className="run-cell"><Link className="row-link" to={runPath(run)}>{run.name}</Link></td>
+            <td className="wide-only">{run.projectId ? <Link className="quiet-link" to={projectRunsPath(run.projectId)}>{run.projectName}</Link> : run.projectName}</td>
+            <td><RunStatusBadge status={run.status} /></td>
+            <td className="muted-cell wide-only"><time dateTime={run.importedAt} title={new Date(run.importedAt).toLocaleString()}>{formatRelativeDate(run.importedAt)}</time></td>
+          </tr>)}</tbody>
+        </table></div>
+      </Panel>}
     </>}
   </>
 }

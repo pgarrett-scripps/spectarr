@@ -1,8 +1,10 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { MemoryRouter, Route, Routes } from 'react-router-dom'
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import { api } from '../api/client'
 import { ImportRun } from './ImportRun'
+
+vi.mock('../api/remote', () => ({ remoteApi: { list: vi.fn(async () => []) } }))
 
 vi.mock('../api/client', () => ({
   api: {
@@ -47,8 +49,13 @@ describe('project-context import', () => {
   })
 })
 
+function Address() {
+  return <span data-testid="address">{useLocation().search}</span>
+}
+
 function renderImport() {
   render(<MemoryRouter initialEntries={['/runs/import']}>
+    <Address />
     <Routes><Route path="/runs/import" element={<ImportRun />} /></Routes>
   </MemoryRouter>)
   fireEvent.change(screen.getByLabelText('Project'), { target: { value: 'Proteomics' } })
@@ -69,10 +76,12 @@ describe('batch import', () => {
     expect(screen.getByLabelText('Run name 1')).toHaveValue('sample-one')
     expect(screen.getByLabelText('Sample 2')).toHaveValue('sample-two')
     expect(screen.queryByLabelText('Run name 3')).not.toBeInTheDocument()
-    fireEvent.change(screen.getByLabelText(/Run name pattern/), { target: { value: 'cohort-{index}-{name}' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Apply run names' }))
-    fireEvent.change(screen.getByLabelText(/Sample for all runs/), { target: { value: 'Pooled QC' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Apply sample' }))
+    expect(screen.queryByLabelText(/^Run names/)).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Rename all' }))
+    fireEvent.change(screen.getByLabelText(/^Run names/), { target: { value: 'cohort-{index}-{name}' } })
+    fireEvent.change(screen.getByLabelText('Sample for every run'), { target: { value: 'Pooled QC' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Apply' }))
+    expect(screen.queryByLabelText(/^Run names/)).not.toBeInTheDocument()
     expect(screen.getByLabelText('Run name 2')).toHaveValue('cohort-2-sample-two')
     fireEvent.click(screen.getByRole('button', { name: 'Import 2 runs' }))
     expect(await screen.findByText('2 of 2 imported')).toBeInTheDocument()
@@ -110,7 +119,7 @@ describe('batch import', () => {
 
   it('queues multiple server paths and removes unwanted items before import', async () => {
     renderImport()
-    fireEvent.change(screen.getByLabelText('Source method'), { target: { value: 'path' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Server folder path' }))
     fireEvent.change(screen.getByLabelText(/Server paths, one per line/), { target: { value: '/imports/one.raw\n/imports/two.d\n/imports/one.raw' } })
     fireEvent.click(screen.getByRole('button', { name: 'Add paths' }))
     expect(screen.getByLabelText('Run name 2')).toHaveValue('two')
@@ -130,5 +139,36 @@ describe('batch import', () => {
     await waitFor(() => expect(screen.getByLabelText('Run name 1')).not.toHaveAttribute('readonly'))
     fireEvent.click(screen.getByRole('button', { name: 'Import 1 run' }))
     expect(await screen.findByText('1 of 1 imported')).toBeInTheDocument()
+  })
+
+  it('adds dropped files and names a dropped folder that cannot be uploaded', async () => {
+    renderImport()
+    expect(screen.getByRole('button', { name: 'Import' })).toBeDisabled()
+    const file = new File(['data'], 'one.mgf', { lastModified: 1 })
+    const folder = new File([''], 'sample.d', { lastModified: 1 })
+    fireEvent.drop(screen.getByText(/Drop files here/), { dataTransfer: {
+      files: [file, folder], types: ['Files'],
+      items: [
+        { kind: 'file', getAsFile: () => file, webkitGetAsEntry: () => ({ isDirectory: false, name: 'one.mgf' }) },
+        { kind: 'file', getAsFile: () => folder, webkitGetAsEntry: () => ({ isDirectory: true, name: 'sample.d' }) }
+      ]
+    } })
+    expect(await screen.findByLabelText('Run name 1')).toHaveValue('one')
+    expect(screen.queryByLabelText('Run name 2')).not.toBeInTheDocument()
+    expect(screen.getByRole('alert')).toHaveTextContent('sample.d')
+    expect(screen.getByRole('button', { name: 'Import 1 run' })).toBeEnabled()
+  })
+
+  it('keeps the chosen files and destination while switching to PRIDE and back', async () => {
+    renderImport()
+    addFiles('one.mgf')
+    fireEvent.click(screen.getByRole('button', { name: 'PRIDE' }))
+    expect(screen.getByTestId('address')).toHaveTextContent('source=online')
+    expect(await screen.findByLabelText('PRIDE accession or project URL')).toBeVisible()
+    expect(screen.getByLabelText('Run name 1')).not.toBeVisible()
+    fireEvent.click(screen.getByRole('button', { name: 'Upload' }))
+    expect(screen.getByTestId('address')).not.toHaveTextContent('source=online')
+    expect(screen.getByLabelText('Run name 1')).toBeVisible()
+    expect(screen.getByLabelText('Project')).toHaveValue('Proteomics')
   })
 })

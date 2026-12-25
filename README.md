@@ -14,7 +14,7 @@ Spectarr brings instrument files, projects, samples, and processing history into
 ![Docker](https://img.shields.io/badge/deploy-Docker-2496ED)
 ![SQLite](https://img.shields.io/badge/database-SQLite-0f80cc)
 
-![A project in Spectarr with experiments and three demonstration acquisitions](docs/assets/spectarr-release-project.png)
+![A project in Spectarr with three imported acquisitions](docs/assets/spectarr-release-project.png)
 
 *Projects keep samples, source files, generated formats, and metadata together. Screenshot from the running app with demonstration data.*
 
@@ -27,7 +27,7 @@ Spectarr brings instrument files, projects, samples, and processing history into
 - **Bring data in your way.** Upload in the browser, import public PRIDE datasets, or collect completed acquisitions with the Windows or Linux agent.
 - **Keep using your tools.** A readable file library, REST API, webhooks, and read-only MCP access connect Spectarr to the rest of your workflow.
 
-![Spectarr spectrum viewer with an indexed acquisition from the demo library](docs/assets/spectarr-release-spectra.png)
+![Spectarr spectrum viewer with the chromatogram, scan list, and an MS2 spectrum](docs/assets/spectarr-release-spectra.png)
 
 *Inspect spectra, filter scans, and follow the chromatogram in your browser.*
 
@@ -47,7 +47,7 @@ Open **[http://localhost:3280](http://localhost:3280)** and create your administ
 
 **Installing on another machine?** Run `ssh -N -L 3280:127.0.0.1:3280 user@your-server` on your computer, then open the same address. The [installation guide](release/README.md) covers HTTPS access for your team, storage paths, updates, and backups.
 
-To explore without instrument data, download [the small demo MGF](https://raw.githubusercontent.com/pgarrett-scripps/spectarr/main/examples/demo.mgf), choose **Import data**, and open the imported run's **Spectra** tab. [First-run walkthrough →](docs/getting-started.md)
+To explore without instrument data, download [the small demo MGF](https://raw.githubusercontent.com/pgarrett-scripps/spectarr/main/examples/demo.mgf), choose **Import runs**, and open the imported run's **Spectra** tab. [First-run walkthrough →](docs/getting-started.md)
 
 Check a few representative files from your own instruments first. [Vendor conversion](release/README.md#vendor-conversion) lists what rawbridge reads.
 

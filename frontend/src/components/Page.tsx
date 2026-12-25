@@ -1,13 +1,12 @@
 import { AlertCircle, LoaderCircle, RotateCw } from 'lucide-react'
 import type { ReactNode } from 'react'
 
-export function PageHeader({ eyebrow, title, description, actions }: { eyebrow?: string, title: string, description: string, actions?: ReactNode }) {
+export function PageHeader({ title, description, actions }: { title: string, description?: ReactNode, actions?: ReactNode }) {
   return (
     <div className="page-header">
       <div>
-        {eyebrow && <span className="eyebrow">{eyebrow}</span>}
         <h1>{title}</h1>
-        <p>{description}</p>
+        {description && <p>{description}</p>}
       </div>
       {actions && <div className="page-actions">{actions}</div>}
     </div>
@@ -37,11 +36,11 @@ export function Panel({ title, subtitle, actions, children, className = '' }: { 
   )
 }
 
-export function EmptyState({ title, description, action = 'Add data', onAction }: { title: string, description: string, action?: string, onAction?: () => void }) {
+export function EmptyState({ title, description, action = 'Add data', onAction }: { title: string, description?: string, action?: string, onAction?: () => void }) {
   return (
     <div className="empty-state">
       <h3>{title}</h3>
-      <p>{description}</p>
+      {description && <p>{description}</p>}
       {onAction && <button className="button button-primary" onClick={onAction}>{action}</button>}
     </div>
   )

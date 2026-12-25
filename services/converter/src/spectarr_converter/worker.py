@@ -88,7 +88,7 @@ class HttpWorkerApi:
         self,
         base_url: str,
         worker_token: str | None = None,
-        timeout_seconds: float = 60.0,
+        timeout_seconds: float = 300.0,
         worker_id: str | None = None,
     ) -> None:
         self.base_url = base_url.rstrip("/")
@@ -430,7 +430,7 @@ def main() -> int:
     api = HttpWorkerApi(
         os.getenv("SPECTARR_API_URL", os.getenv("SPECTARR_URL", "http://127.0.0.1:8000")),
         os.getenv("SPECTARR_WORKER_TOKEN"),
-        float(os.getenv("SPECTARR_API_TIMEOUT", "60")),
+        float(os.getenv("SPECTARR_API_TIMEOUT", "300")),
         worker_id,
     )
     converter = ConversionService(

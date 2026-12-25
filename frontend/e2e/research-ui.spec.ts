@@ -17,7 +17,7 @@ test.beforeEach(async ({ page }) => {
 
 async function openProjects(page: Page) {
   await page.goto('/projects')
-  await expect(page.getByRole('table', { name: 'Research projects' })).toBeVisible()
+  await expect(page.getByRole('table', { name: 'Projects', exact: true })).toBeVisible()
 }
 
 for (const width of [320, 390, 768, 1024, 1440]) {
@@ -28,11 +28,8 @@ for (const width of [320, 390, 768, 1024, 1440]) {
     const region = page.getByRole('region', { name: 'Project table' })
     await region.focus()
     await expect(region).toBeFocused()
-    if (width < 800) {
-      await page.keyboard.press('ArrowRight')
-      await expect.poll(() => region.evaluate(element => element.scrollLeft)).toBeGreaterThan(0)
-    }
-    await page.getByRole('textbox', { name: 'Search projects' }).fill('instrument')
+    expect(await region.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true)
+    await page.getByLabel('Search projects').fill('instrument')
     await expect(page.getByRole('link', { name: 'Yeast reference', exact: true })).toBeVisible()
     await expect(page.getByRole('link', { name: 'Plasma proteomics', exact: true })).toHaveCount(0)
   })
@@ -46,11 +43,9 @@ test('mobile navigation traps keyboard focus and returns focus on Escape', async
   const close = page.locator('.sidebar').getByRole('button', { name: 'Close navigation', exact: true })
   await expect(close).toBeFocused()
   await page.keyboard.press('Shift+Tab')
-  await expect(page.locator('.nav-configuration > summary')).toBeFocused()
+  await expect(page.getByRole('link', { name: 'Settings', exact: true })).toBeFocused()
   await page.keyboard.press('Tab')
   await expect(close).toBeFocused()
-  await page.locator('.nav-configuration > summary').click()
-  await expect(page.getByRole('link', { name: 'Settings', exact: true })).toBeVisible()
   await page.keyboard.press('Escape')
   await expect(open).toBeFocused()
   await expect(page.getByRole('link', { name: 'Settings', exact: true })).not.toBeVisible()

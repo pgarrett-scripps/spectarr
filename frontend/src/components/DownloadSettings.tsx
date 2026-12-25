@@ -11,43 +11,44 @@ export function DownloadSettings() {
 
 function DownloadForm({ initial }: { initial: DownloadPreference }) {
   const [settings, setSettings] = useState(initial)
-  const [concurrency, setConcurrency] = useState(initial.concurrency)
+  const [value, setValue] = useState(String(initial.concurrency))
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [notice, setNotice] = useState('')
-  const save = async (value: number | null) => {
+  const [saved, setSaved] = useState(false)
+  const locked = busy || settings.restore_mode
+  const save = async (concurrency: number | null) => {
     setBusy(true)
     setError(null)
-    setNotice('')
+    setSaved(false)
     try {
-      const saved = await remoteApi.saveSettings(value)
-      setSettings(saved)
-      setConcurrency(saved.concurrency)
-      setNotice('Download settings saved. Active transfers will finish normally.')
+      const result = await remoteApi.saveSettings(concurrency)
+      setSettings(result)
+      setValue(String(result.concurrency))
+      setSaved(true)
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : 'Could not save download settings')
+      setError(reason instanceof Error ? reason.message : 'Could not save')
     } finally {
       setBusy(false)
     }
   }
-  return <Panel title="PRIDE downloads" subtitle="Control how many files download at the same time across this server.">
-    <form onSubmit={event => {
-      event.preventDefault()
-      void save(concurrency)
-    }}>
-      <div className="form-grid"><label><span>Concurrent downloads</span><select value={concurrency} disabled={busy || settings.restore_mode} onChange={event => setConcurrency(Number(event.target.value))}>
-        {Array.from({ length: 8 }, (_, index) => <option key={index + 1} value={index + 1}>{index + 1}</option>)}
-      </select></label></div>
-      <p className="repository-copy">Changes apply to new transfers without restarting. Lower limits take effect as active transfers finish. More downloads share the available bandwidth and disk space.</p>
-      <p className="repository-copy">Server default: {settings.default_concurrency}. {settings.overridden ? 'A saved preference is in use.' : 'Using the server default.'}</p>
-      {!settings.enabled && <p className="repository-copy">Online downloads are disabled by the server configuration.</p>}
-      {settings.restore_mode && <p className="repository-copy">Settings are read-only during restore verification.</p>}
-      {error && <p className="message-banner" role="alert">{error}</p>}
-      {notice && <p className="repository-copy" role="status">{notice}</p>}
-      <div className="import-actions">
-        <button className="button button-secondary" type="button" disabled={busy || settings.restore_mode || !settings.overridden} onClick={() => void save(null)}>Use server default</button>
-        <button className="button button-primary" type="submit" disabled={busy || settings.restore_mode}>{busy ? 'Saving' : 'Save download settings'}</button>
-      </div>
-    </form>
-  </Panel>
+  return <>
+    {settings.restore_mode ? <p className="settings-warning">Downloads are locked while this server is in restore mode.</p> : !settings.enabled && <p className="settings-warning">Online downloads are turned off on this server.</p>}
+    <Panel>
+      <form className="settings-form settings-form-narrow" onSubmit={event => {
+        event.preventDefault()
+        void save(Number(value))
+      }}>
+        <label><span>Simultaneous downloads</span><input type="number" required min={1} max={8} step={1} value={value} disabled={locked} onChange={event => {
+          setValue(event.target.value)
+          setSaved(false)
+        }} /></label>
+        {error && <div className="modal-error" role="alert">{error}</div>}
+        <div className="settings-form-actions">
+          <button className="button button-primary" type="submit" disabled={locked || value === String(settings.concurrency)}>Save</button>
+          {settings.overridden && <button className="button button-secondary" type="button" disabled={locked} onClick={() => void save(null)}>Reset to default ({settings.default_concurrency})</button>}
+          {saved && <span role="status">Saved</span>}
+        </div>
+      </form>
+    </Panel>
+  </>
 }

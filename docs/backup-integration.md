@@ -29,7 +29,7 @@ Open **Settings → Backups** and choose:
 
 The default policy, once enabled, runs daily at 03:00 UTC, retains three snapshots, and checks a restore every 30 days. The first managed backup always gets a restore check. Settings persist beside the database and survive a restart. If a scheduled time passes while Spectarr is stopped, it performs one overdue backup after restart and advances the schedule. Failed scheduled attempts advance to the next scheduled time, with the error retained in the dashboard.
 
-**Back up now** also works with the schedule disabled. **Test latest restore** checks the newest verified snapshot on demand. Operations continue on the server after closing the settings page. Only one managed backup or restore operation can run at a time.
+**Back up now** also works with the schedule disabled. **Test restore** checks the newest verified snapshot on demand. Operations continue on the server after closing the settings page. Only one managed backup or restore operation can run at a time.
 
 The status page shows the current operation, next scheduled run, last verified backup, last successful restore check, available space, failures, and the newest 50 retained snapshots. Failures are also written to server logs. This integration does not send email or external notifications.
 

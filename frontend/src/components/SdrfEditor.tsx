@@ -1,96 +1,157 @@
-import { useState } from 'react'
+import { Columns3, ExternalLink, Plus, Search, Trash2 } from 'lucide-react'
+import { FormEvent, useCallback, useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { Plus, Trash2 } from 'lucide-react'
 import type { SdrfDocument, SdrfValidationReport } from '../types'
+import { ConfirmDialog, Dialog } from './Dialog'
+import { Pager } from './Pager'
+import { sdrfLabel } from './sdrfLabel'
+
+const PAGE_SIZE = 25
+const groups = ['Sample', 'Acquisition', 'Factors', 'Other']
+
+export interface SdrfCell {
+  row: number
+  column?: number
+}
 
 interface Props {
   document: SdrfDocument
   validation?: SdrfValidationReport
+  readOnly?: boolean
   disabled: boolean
+  focus?: SdrfCell
   editCell: (row: number, column: number, value: string) => void
   editColumn: (column: number, value: string) => void
-  addColumn: () => void
+  addColumn: (name: string) => void
   removeColumn: (column: number) => void
   addRow: () => void
   removeRow: (row: number) => void
 }
 
-const groups = ['Sample', 'Acquisition', 'Factors', 'Other fields']
-const fieldGroup = (column: string) => {
-  const name = column.toLowerCase()
+function fieldGroup(column: string) {
+  const name = column.trim().toLowerCase()
   if (name === 'source name' || name.startsWith('characteristics[')) return 'Sample'
   if (name.startsWith('factor value[')) return 'Factors'
-  if (name === 'assay name' || name === 'technology type' || name.startsWith('comment[')) return 'Acquisition'
-  return 'Other fields'
+  return name === 'assay name' || name === 'technology type' || name.startsWith('comment[') ? 'Acquisition' : 'Other'
 }
-const label = (column: string) => column.replace(/^(characteristics|comment|factor value)\[(.*)\]$/i, '$2')
 
-export function SdrfEditor({ document, validation, disabled, editCell, editColumn, addColumn, removeColumn, addRow, removeRow }: Props) {
-  const [selected, setSelected] = useState(0)
+export function SdrfEditor({ document, validation, readOnly = false, disabled, focus, editCell, editColumn, addColumn, removeColumn, addRow, removeRow }: Props) {
   const [query, setQuery] = useState('')
-  const [fieldQuery, setFieldQuery] = useState('')
-  const [page, setPage] = useState(0)
-  const [group, setGroup] = useState('Sample')
-  const rowIndex = Math.min(selected, document.rows.length - 1)
-  const row = document.rows[rowIndex]
-  const valueFor = (values: string[], name: string) => values[document.columns.findIndex(column => column.toLowerCase() === name)] || 'Not available'
-  const filtered = document.rows.map((item, index) => ({ item, index })).filter(({ item }) => item.values.some(value => value.toLowerCase().includes(query.toLowerCase())))
-  const lastPage = Math.max(0, Math.ceil(filtered.length / 20) - 1)
-  const currentPage = Math.min(page, lastPage)
-  const visible = filtered.slice(currentPage * 20, currentPage * 20 + 20)
-  const fields = document.columns.map((column, index) => ({ column, index })).filter(({ column, index }) => `${column} ${row?.values[index] ?? ''}`.toLowerCase().includes(fieldQuery.toLowerCase()))
+  const [matches, setMatches] = useState<number[] | null>(null)
+  const [group, setGroup] = useState('All')
+  const [offset, setOffset] = useState(0)
+  const [target, setTarget] = useState<SdrfCell>()
+  const [removing, setRemoving] = useState<number | null>(null)
+  const [managing, setManaging] = useState(false)
+  const table = useRef<HTMLTableElement>(null)
 
-  const availableGroups = groups.filter(name => document.columns.some(column => fieldGroup(column) === name))
-  const activeGroup = availableGroups.includes(group) ? group : availableGroups[0]
+  const rows = matches ?? document.rows.map((_, index) => index)
+  const start = Math.min(offset, Math.max(0, Math.ceil(rows.length / PAGE_SIZE) - 1) * PAGE_SIZE)
+  const available = groups.filter(name => document.columns.some(column => fieldGroup(column) === name))
+  const activeGroup = available.includes(group) ? group : 'All'
+  const sourceName = document.columns.findIndex(column => column.trim().toLowerCase() === 'source name')
+  const columns = document.columns.map((_, index) => index).filter(index => index !== sourceName && (activeGroup === 'All' || fieldGroup(document.columns[index]) === activeGroup))
+  if (sourceName >= 0) columns.unshift(sourceName)
+  const firstColumn = columns[0]
 
-  return <div className="sdrf-workspace">
-    <div className="sdrf-browser-toolbar">
-      <label className="sdrf-search"><span>Find an entry</span><input type="search" placeholder="Search samples, files, or any value" value={query} onChange={event => { setQuery(event.target.value)
-        setPage(0) }} /></label>
-      <button className="button button-secondary button-small" disabled={disabled} onClick={() => { addRow()
-        setSelected(document.rows.length)
-        setQuery('')
-        setPage(Math.floor(document.rows.length / 20))
-        setFieldQuery('') }}><Plus size={14} /> Add row</button>
+  // Matches are fixed when the search changes, so a row stays put while its cells are edited.
+  const search = (value: string) => {
+    const text = value.trim().toLowerCase()
+    setQuery(value)
+    setOffset(0)
+    setMatches(text ? document.rows.flatMap((row, index) => row.values.some(cell => cell.toLowerCase().includes(text)) ? [index] : []) : null)
+  }
+  const goTo = useCallback((cell: SdrfCell) => {
+    setQuery('')
+    setMatches(null)
+    setOffset(Math.floor(cell.row / PAGE_SIZE) * PAGE_SIZE)
+    setTarget({ ...cell })
+  }, [])
+
+  useEffect(() => {
+    if (!focus) return
+    setGroup('All')
+    goTo(focus)
+  }, [focus, goTo])
+  useEffect(() => {
+    if (!target) return
+    const row = table.current?.querySelector(`tr[data-row="${target.row}"]`)
+    const input = row?.querySelector<HTMLInputElement>(target.column === undefined ? 'input' : `input[data-column="${target.column}"]`)
+    input?.scrollIntoView?.({ block: 'center', inline: 'center' })
+    input?.focus({ preventScroll: true })
+  }, [target])
+
+  return <div className="sdrf-editor">
+    <div className="list-toolbar">
+      <label className="table-search"><Search size={16} aria-hidden="true" /><span className="sr-only">Search samples</span><input name="search" type="search" placeholder="Search samples" value={query} onChange={event => search(event.target.value)} /></label>
+      {available.length > 1 && <div className="segmented" role="group" aria-label="Columns shown">{['All', ...available].map(name => <button type="button" key={name} onClick={() => setGroup(name)} aria-pressed={activeGroup === name}>{name}</button>)}</div>}
+      {!readOnly && <div className="list-toolbar-end">
+        <button type="button" className="button button-secondary" onClick={() => setManaging(true)} disabled={disabled}><Columns3 size={15} /> Columns</button>
+        <button type="button" className="button button-secondary" onClick={() => {
+          addRow()
+          goTo({ row: document.rows.length, column: firstColumn })
+        }} disabled={disabled}><Plus size={15} /> Add row</button>
+      </div>}
     </div>
-    <div className="sdrf-entry-layout">
-      <section className="sdrf-entry-list" aria-label="SDRF entries">
-        <div className="sdrf-list-caption">{filtered.length} of {document.rows.length} entries</div>
-        {visible.map(({ item, index }) => <button key={item.id ?? index} className={`sdrf-entry ${rowIndex === index ? 'sdrf-entry-selected' : ''}`} aria-pressed={rowIndex === index} onClick={() => { setSelected(index)
-          setFieldQuery('') }}>
-          <span className="sdrf-entry-heading"><strong>{valueFor(item.values, 'source name')}</strong><small>Row {index + 1}</small></span>
-          <span>{valueFor(item.values, 'characteristics[organism]')}</span>
-          <span className="sdrf-entry-file">{valueFor(item.values, 'comment[data file]')}</span>
-          <small className={item.runId ? 'sdrf-mapped' : 'sdrf-unmapped'}>{item.runId ? 'Mapped to run' : 'Not mapped'}{validation?.messages.some(message => message.severity === 'error' && message.row === index) ? ' · Has errors' : ''}</small>
-        </button>)}
-        {!filtered.length && <p className="panel-placeholder">No matching entries. Try another search.</p>}
-        {lastPage > 0 && <div className="sdrf-pagination"><button className="button button-secondary button-small" disabled={currentPage === 0} onClick={() => setPage(currentPage - 1)}>Previous</button><span>{currentPage + 1} / {lastPage + 1}</span><button className="button button-secondary button-small" disabled={currentPage === lastPage} onClick={() => setPage(currentPage + 1)}>Next</button></div>}
-      </section>
-      <section className="sdrf-entry-detail" aria-label="Selected entry">
-        {!row ? <p className="panel-placeholder">Add a row to start describing a sample.</p> : <>
-          <div className="sdrf-detail-heading"><div><small>Row {rowIndex + 1}</small><h3>{valueFor(row.values, 'source name')}</h3>{row.runId && <Link to={`/projects/${document.projectId}/runs/${row.runId}`}>View mapped run</Link>}</div><button className="button button-secondary button-small" disabled={disabled} aria-label={`Remove SDRF row ${rowIndex + 1}`} onClick={() => { removeRow(rowIndex)
-            setSelected(Math.max(0, rowIndex - 1)) }}><Trash2 size={14} /> Remove row</button></div>
-          <label className="sdrf-search"><span>Find a field</span><input type="search" placeholder="Filter field names or values" value={fieldQuery} onChange={event => setFieldQuery(event.target.value)} /></label>
-          {!fieldQuery && <nav className="sdrf-group-nav" aria-label="Field groups">{availableGroups.map(name => <button className="button button-small button-secondary" key={name} aria-pressed={activeGroup === name} onClick={() => setGroup(name)}>{name}<small>{document.columns.filter(column => fieldGroup(column) === name).length}</small></button>)}</nav>}
-          <div className="sdrf-field-scroll">
-            {(fieldQuery ? groups : [activeGroup]).map(group => {
-              const members = fields.filter(({ column }) => fieldGroup(column) === group)
-              return members.length > 0 && <section key={group} className="sdrf-field-group"><h4>{group}<small>{members.length} fields</small></h4><fieldset className="sdrf-fields" disabled={disabled}>
-                {members.map(({ column, index }) => {
-                  const messages = validation?.messages.filter(message => message.row === rowIndex && message.column === index) ?? []
-                  const invalid = messages.some(message => message.severity === 'error')
-                  return <label key={index}><span>{label(column)}</span><small>{column} · Column {index + 1}</small><input aria-label={`Row ${rowIndex + 1}, ${column}, column ${index + 1}`} aria-invalid={invalid} value={row.values[index] ?? ''} onChange={event => editCell(rowIndex, index, event.target.value)} />{messages.map((message, position) => <span className="sdrf-field-message" key={position}>{message.message}</span>)}</label>
-                })}
-              </fieldset></section>
+    <div className="sdrf-table">
+      {rows.length === 0 ? <p className="import-none">{query ? 'No matching samples' : 'No samples'}</p> : <div className="table-scroll" role="region" aria-label="Samples" tabIndex={0}><table ref={table}>
+        <thead><tr>
+          <th scope="col" className="sdrf-number"><span className="sr-only">Row</span></th>
+          {columns.map(index => <th key={index} scope="col" className={index === sourceName ? 'sdrf-name' : undefined} title={document.columns[index]}>{sdrfLabel(document.columns[index])}</th>)}
+          <th scope="col"><span className="sr-only">Actions</span></th>
+        </tr></thead>
+        <tbody>{rows.slice(start, start + PAGE_SIZE).map(rowIndex => {
+          const row = document.rows[rowIndex]
+          if (!row) return null
+          return <tr key={row.id ?? rowIndex} data-row={rowIndex}>
+            <th scope="row" className="sdrf-number">{rowIndex + 1}</th>
+            {columns.map(index => {
+              const messages = validation?.messages.filter(message => message.row === rowIndex && message.column === index) ?? []
+              const id = `sdrf-${rowIndex}-${index}`
+              return <td key={index} className={index === sourceName ? 'sdrf-name' : undefined}>
+                <input name={id} data-column={index} value={row.values[index] ?? ''} onChange={event => editCell(rowIndex, index, event.target.value)} readOnly={readOnly || disabled} title={row.values[index]} aria-label={`Row ${rowIndex + 1}, ${document.columns[index]}, column ${index + 1}`} aria-invalid={messages.some(message => message.severity === 'error')} aria-describedby={messages.length ? id : undefined} />
+                {messages.length > 0 && <small id={id} className="field-error">{messages.map(message => message.message).join('. ')}</small>}
+              </td>
             })}
-            {!fields.length && <p className="panel-placeholder">No matching fields.</p>}
-          </div>
-        </>}
-      </section>
+            <td><div className="row-actions">
+              {row.runId && <Link className="icon-button" to={`/projects/${document.projectId}/runs/${row.runId}`} aria-label={`Open run for row ${rowIndex + 1}`} title="Open run"><ExternalLink size={15} /></Link>}
+              {!readOnly && <button type="button" className="icon-button" onClick={() => setRemoving(rowIndex)} aria-label={`Remove SDRF row ${rowIndex + 1}`} title="Remove row" disabled={disabled}><Trash2 size={15} /></button>}
+            </div></td>
+          </tr>
+        })}</tbody>
+      </table></div>}
+      <Pager offset={start} pageSize={PAGE_SIZE} total={rows.length} label="samples" onChange={setOffset} />
     </div>
-    <details className="metadata-disclosure sdrf-columns"><summary>Manage columns <span>{document.columns.length} fields, including repeated columns</span></summary><fieldset className="sdrf-column-list" disabled={disabled}>
-      {document.columns.map((column, index) => <div key={index}><span>{index + 1}</span><input aria-label={`Column ${index + 1}`} value={column} onChange={event => editColumn(index, event.target.value)} /><button className="icon-button" aria-label={`Remove column ${index + 1}, ${column}`} onClick={() => removeColumn(index)}><Trash2 size={14} /></button></div>)}
-      <button className="button button-secondary button-small" onClick={addColumn}><Plus size={14} /> Add SDRF column</button>
-    </fieldset></details>
+    {removing !== null && <ConfirmDialog title={`Remove row ${removing + 1}${sourceName >= 0 && document.rows[removing]?.values[sourceName] ? `, ${document.rows[removing].values[sourceName]}` : ''}?`} action="Remove row" onClose={() => setRemoving(null)} onConfirm={async () => {
+      removeRow(removing)
+      setMatches(current => current && current.filter(index => index !== removing).map(index => index > removing ? index - 1 : index))
+    }} />}
+    {managing && <ColumnsDialog columns={document.columns} editColumn={editColumn} addColumn={addColumn} removeColumn={removeColumn} onClose={() => setManaging(false)} />}
   </div>
+}
+
+function ColumnsDialog({ columns, editColumn, addColumn, removeColumn, onClose }: Pick<Props, 'editColumn' | 'addColumn' | 'removeColumn'> & { columns: string[], onClose: () => void }) {
+  const [name, setName] = useState('')
+  const [removing, setRemoving] = useState<number | null>(null)
+  const add = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    if (!name.trim()) return
+    addColumn(name.trim())
+    setName('')
+  }
+  return <Dialog title="Columns" onClose={onClose}>
+    <div className="sdrf-columns">
+      <form className="sdrf-column-add" onSubmit={add}>
+        <label><span>New column</span><input name="column" value={name} onChange={event => setName(event.target.value)} placeholder="factor value[condition]" /></label>
+        <button type="submit" className="button button-secondary" disabled={!name.trim()}>Add column</button>
+      </form>
+      <ul>{columns.map((column, index) => <li key={index}>{removing === index
+        ? <><span>Remove {column} and its values?</span><button type="button" className="button button-ghost button-small" onClick={() => setRemoving(null)}>Keep</button><button type="button" className="button button-danger button-small" onClick={() => {
+          removeColumn(index)
+          setRemoving(null)
+        }}>Remove column</button></>
+        : <><input name={`column-${index}`} aria-label={`Column ${index + 1}`} value={column} onChange={event => editColumn(index, event.target.value)} /><button type="button" className="icon-button" onClick={() => setRemoving(index)} aria-label={`Remove column ${index + 1}, ${column}`}><Trash2 size={15} /></button></>}</li>)}</ul>
+      <div className="modal-actions"><button type="button" className="button button-primary" onClick={onClose}>Done</button></div>
+    </div>
+  </Dialog>
 }

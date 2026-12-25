@@ -2,6 +2,19 @@
 
 All notable changes to Spectarr will be documented in this file. Releases follow Semantic Versioning.
 
+## 0.6.0 - 2026-12-25
+
+- Redesign the dashboard. Every page has one purpose, and explanations moved out of the interface into the documentation.
+- Rebuild the spectrum viewer: scan list beside the spectrum, chromatogram on top, click a time to jump there, drag to zoom, arrow keys to step through scans. The plot no longer jumps or empties while the next scan loads.
+- Show what matters on the Storage page: how full the disk is, what Spectarr uses, and which projects use it.
+- Merge Processing and Activity into one Jobs page with search, **Retry all failed**, and **Cancel all queued**. Old links redirect.
+- Let a failed job be retried after it has used all its attempts.
+- Move API access and webhooks to Settings. Rename Agents to Instruments.
+- Merge the run's Processing and Provenance tabs into Overview and Files.
+- Give metadata and conversion workers five minutes to save results instead of one. Large files on slow storage no longer fail with "timed out".
+- Skip storage maintenance while a file is in use on a Windows or NAS share, instead of reporting a permission error.
+- API clients: `GET /storage` adds `freeBytes` and `projects`, `GET /overview` adds `attention`, `GET /jobs` accepts `page`, `group`, and `search`, and `POST /jobs/retry-failed` and `POST /jobs/cancel-queued` are new.
+
 ## 0.5.2 - 2026-12-24
 
 - Fix wrong MS levels in vendor files. [rawbridge](https://github.com/pgarrett-scripps/rawbridge) replaces OpenMassSpec for indexing and viewing them. Run summaries built from the old indexes can be wrong too.
