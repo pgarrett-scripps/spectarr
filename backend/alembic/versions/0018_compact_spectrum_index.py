@@ -76,6 +76,8 @@ def upgrade() -> None:
         # Start again if an earlier attempt was interrupted.
         connection.execute(sa.text(f"DELETE FROM {NEW_TABLE}"))
         convert(connection)
+        # Debian's SQLite overwrites deleted pages with zeros, which would write the whole old table to the log.
+        connection.execute(sa.text("PRAGMA secure_delete = OFF"))
         op.drop_table(OLD_TABLE)
 
 
