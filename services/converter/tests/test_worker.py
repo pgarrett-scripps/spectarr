@@ -283,6 +283,14 @@ class WorkerTests(unittest.TestCase):
                 worker.run_forever(0.5)
         sleep.assert_called_once_with(1.0)
 
+    def test_run_forever_survives_server_errors_and_dropped_connections(self) -> None:
+        for failure in (WorkerApiError(500, "database is locked"), ConnectionResetError("reset"), TimeoutError("slow")):
+            with self.subTest(failure=failure):
+                worker = ApiConversionWorker(Mock(), Mock())
+                worker.process_one = Mock(side_effect=[failure, KeyboardInterrupt()])
+                with patch("spectarr_converter.worker.time.sleep"), self.assertRaises(KeyboardInterrupt):
+                    worker.run_forever(0.5)
+
     def test_maintenance_response_preserves_worker_loop(self) -> None:
         api = HttpWorkerApi("http://spectarr.test")
         response = HTTPError("http://spectarr.test/api/v1/jobs", 503, "Maintenance", {}, io.BytesIO(b"Storage maintenance is in progress"))

@@ -13,9 +13,10 @@ from threading import Lock, RLock
 from typing import Any, Protocol, Self
 
 from .mgf_spectra import MgfReader
+from .mzml_index import MzmlIndexFooter
 from .providers.base import ProviderUnavailable, normalized_format
 from .unpacked import UnpackedFiles, is_gzip
-from .vendor_spectra import VENDOR_FORMATS, VendorSpectrumReader
+from .vendor_spectra import VENDOR_FORMATS, VendorSpectrumLookup, VendorSpectrumReader
 
 
 class SpectrumAccessError(RuntimeError):
@@ -129,7 +130,7 @@ class SpxtacularSpectrumSource:
         _validate_selection(ms_level, index, scan_number, native_id)
         try:
             with self._shared_reader(source, source_format) as reader:
-                spectra = reader.ms1 if ms_level == 1 else reader.ms2
+                spectra = _level(reader, ms_level)
                 spectrum = _select_spectrum(
                     spectra, ms_level, index, scan_number, native_id
                 )
@@ -193,7 +194,13 @@ class SpxtacularSpectrumSource:
             with self._unpack_lock:
                 if self.unpacked is None:
                     self.unpacked = UnpackedFiles()
-                source = self.unpacked.path(source, f".{kind}")
+            if kind == "MGF":
+                cached = self.unpacked.cached(source, ".MGF")
+                return MgfReader(cached) if cached else MgfReader(*self.unpacked.unpack(source, ".MGF"))
+            # A new suffix, because copies from before 0.6.2 have no index.
+            suffix, footer = (".indexed.mzML", MzmlIndexFooter()) if kind == "mzML" else (f".{kind}", None)
+            with self._unpack_lock:
+                source = self.unpacked.path(source, suffix, footer)
         if kind == "MGF":
             return MgfReader(source)
         return _spxtacular_reader(source)
@@ -253,7 +260,7 @@ class SpxtacularSpectrumSource:
                 return cached
             try:
                 with self._open_reader(source, source_format) as reader:
-                    spectra = reader.ms1 if ms_level == 1 else reader.ms2
+                    spectra = _level(reader, ms_level)
                     catalog = tuple(
                         _spectrum_summary(spectrum, index, ms_level)
                         for index, spectrum in enumerate(spectra)
@@ -327,14 +334,26 @@ def _spxtacular_reader(path: Path) -> ReaderLike:
     return Reader(path, mzml_gzip_mode="auto", mzml_in_memory=False)
 
 
+def _level(reader: ReaderLike, ms_level: int) -> SpectrumLookupLike | tuple[()]:
+    if ms_level <= 2:
+        return reader.ms1 if ms_level == 1 else reader.ms2
+    if isinstance(reader, VendorSpectrumReader):
+        return VendorSpectrumLookup(reader, ms_level)
+    from spxtacular.reader import MzmlReader, MzmlSpectraLookup
+
+    # The public reader offers only MS1 and MS2. The other formats have nothing above MS2.
+    mzml = getattr(reader, "_reader", None)
+    return MzmlSpectraLookup(mzml, ms_level=ms_level) if isinstance(mzml, MzmlReader) else ()
+
+
 def _validate_selection(
     ms_level: int,
     index: int | None,
     scan_number: int | None,
     native_id: str | None,
 ) -> None:
-    if type(ms_level) is not int or ms_level not in {1, 2}:
-        raise SpectrumAccessError(400, "ms_level must be 1 or 2")
+    if type(ms_level) is not int or not 1 <= ms_level <= 100:
+        raise SpectrumAccessError(400, "ms_level must be between 1 and 100")
     selectors = [index is not None, scan_number is not None, native_id is not None]
     if sum(selectors) != 1:
         raise SpectrumAccessError(
@@ -365,8 +384,8 @@ def _validate_catalog_query(
     native_id: str | None,
     precursor_mz: float | None,
 ) -> None:
-    if type(ms_level) is not int or ms_level not in {1, 2}:
-        raise SpectrumAccessError(400, "ms_level must be 1 or 2")
+    if type(ms_level) is not int or not 1 <= ms_level <= 100:
+        raise SpectrumAccessError(400, "ms_level must be between 1 and 100")
     if type(offset) is not int or offset < 0 or offset > 10_000_000:
         raise SpectrumAccessError(400, "offset must be between 0 and 10000000")
     if type(limit) is not int or limit < 1 or limit > 100:

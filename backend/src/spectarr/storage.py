@@ -8,6 +8,7 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import BinaryIO, Protocol
+from uuid import uuid4
 
 
 @dataclass(frozen=True)
@@ -172,9 +173,8 @@ class LocalArtifactStorage:
         self.library.mkdir(parents=True, exist_ok=True)
 
     def check_writable(self) -> None:
-        probe = self.staging / f"health-{os.getpid()}"
-        probe.touch(exist_ok=False)
-        probe.unlink()
+        with tempfile.NamedTemporaryFile(prefix="health-", dir=self.staging):
+            pass
 
     def _ingest_directory(self, source: Path) -> StoredObject:
         for candidate in sorted(source.rglob("*")):
@@ -186,7 +186,8 @@ class LocalArtifactStorage:
             shutil.copytree(source, payload, symlinks=False)
             files: list[dict[str, str | int]] = []
             total_bytes = 0
-            for candidate in sorted(payload.rglob("*")):
+            # Agents hash the manifest in text order, which differs from Path order.
+            for candidate in sorted(payload.rglob("*"), key=lambda path: path.relative_to(payload).as_posix()):
                 if not candidate.is_file():
                     continue
                 relative = candidate.relative_to(payload).as_posix()
@@ -240,16 +241,18 @@ class LocalArtifactStorage:
             if destination.is_file() and os.path.samestat(source.stat(), destination.stat()):
                 return "hardlink"
             self._remove_materialized_destination(destination)
-        temporary = destination.parent / f".{destination.name}.{os.getpid()}.tmp"
-        temporary.unlink(missing_ok=True)
-        mode = self._link_or_copy(source, temporary)
-        os.replace(temporary, destination)
+        temporary = destination.parent / f".{uuid4().hex}.tmp"
+        try:
+            mode = self._link_or_copy(source, temporary)
+            os.replace(temporary, destination)
+        finally:
+            temporary.unlink(missing_ok=True)
         destination.chmod(0o444)
         return mode
 
     def _materialize_directory(self, source: Path, destination: Path) -> str:
         destination.parent.mkdir(parents=True, exist_ok=True)
-        temporary = Path(tempfile.mkdtemp(prefix=f".{destination.name}.", dir=destination.parent))
+        temporary = Path(tempfile.mkdtemp(prefix=".", dir=destination.parent))
         modes: set[str] = set()
         try:
             for candidate in sorted(source.rglob("*")):

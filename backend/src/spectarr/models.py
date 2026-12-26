@@ -538,10 +538,7 @@ class SpectrumCatalog(TimestampMixin, Base):
 
 
 class SpectrumIndexBlock(Base):
-    """Compressed scan list. A catalog has several blocks while it is built and one when it is ready.
-
-    A ready catalog without blocks lists the same scans as its parent file and uses that file's index.
-    """
+    """Compressed scan list. A catalog has several blocks while it is built and one when it is ready."""
 
     __tablename__ = "spectrum_index_blocks"
 

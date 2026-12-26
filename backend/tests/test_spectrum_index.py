@@ -185,25 +185,17 @@ def stored_blocks() -> list[str]:
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("source_first", [True, False])
-async def test_a_converted_copy_uses_the_index_of_its_source(
-    client: AsyncClient, hierarchy: dict[str, str], source_first: bool
-) -> None:
+async def test_a_converted_copy_keeps_its_own_values(client: AsyncClient, hierarchy: dict[str, str]) -> None:
     source = await add_file(client, hierarchy["run_id"], "sample.raw")
     copy = await add_file(client, hierarchy["run_id"], "sample.mzML", source)
-    filtered = await add_file(client, hierarchy["run_id"], "sample.mgf", source)
     rows = scan_rows(1200)
-    own = {}
-    for artifact_id in (source, copy) if source_first else (copy, source):
-        own[artifact_id] = await index_file(client, artifact_id, rows)
-    own[filtered] = await index_file(client, filtered, scan_rows(300))
-    assert sorted(stored_blocks()) == sorted([own[source], own[filtered]])
+    await index_file(client, source, rows)
+    await index_file(client, copy, [{**row, "representation": "profile", "peak_count": 9000} for row in rows])
+    await index_file(client, source, rows[:700])
 
-    query = {"ms_levels": [2], "sort": "scan_number", "limit": 5}
-    results = [(await client.post(f"/api/v1/artifacts/{a}/spectra/query", json=query)).json() for a in (source, copy)]
-    assert results[0]["items"] == results[1]["items"]
-    assert [result["catalog"]["artifact_id"] for result in results] == [source, copy]
-    assert (await client.get(f"/api/v1/artifacts/{copy}/spectrum-catalog")).json()["status"] == "ready"
+    result = (await client.post(f"/api/v1/artifacts/{copy}/spectra/query", json={"limit": 5})).json()
+    assert result["total"] == 1200
+    assert {(item["representation"], item["peak_count"]) for item in result["items"]} == {("profile", 9000)}
 
 
 @pytest.mark.anyio
@@ -249,6 +241,27 @@ async def test_backup_omits_indexes_and_a_restore_rebuilds_them(
         assert session.get(Artifact, source) is not None
 
 
+def test_migration_rebuilds_mzml_lists_and_lists_that_were_dropped(tmp_path: Path) -> None:
+    database = tmp_path / "old.db"
+    config = Config(str(BACKEND / "alembic.ini"))
+    config.set_main_option("script_location", str(BACKEND / "alembic"))
+    config.set_main_option("sqlalchemy.url", f"sqlite:///{database}")
+    command.upgrade(config, "0018")
+    now = "2026-12-01 00:00:00"
+    with closing(sqlite3.connect(database)) as connection, connection:
+        for name, extractor in (("raw", "rawbridge"), ("mzml", "spectarr-mzml"), ("dropped", "rawbridge")):
+            connection.execute(
+                "INSERT INTO spectrum_catalogs VALUES (?, ?, 1, 'ready', ?, '1', 'x', 0, NULL, ?, ?)",
+                (name, name, extractor, now, now),
+            )
+            if name != "dropped":
+                connection.execute("INSERT INTO spectrum_index_blocks VALUES (?, 0, 0, x'00')", (name,))
+    command.upgrade(config, "head")
+    with closing(sqlite3.connect(database)) as connection:
+        states = dict(connection.execute("SELECT id, status FROM spectrum_catalogs").fetchall())
+    assert states == {"raw": "ready", "mzml": "missing", "dropped": "missing"}
+
+
 def test_migration_converts_rows_and_shrinks_the_database(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(migrations, "RECLAIM_MINIMUM_PAGES", 1)
     database = tmp_path / "old.db"
@@ -283,7 +296,7 @@ def test_migration_converts_rows_and_shrinks_the_database(tmp_path: Path, monkey
     with closing(sqlite3.connect(database)) as connection:
         stored = connection.execute("SELECT catalog_id, last_ordinal, data FROM spectrum_index_blocks").fetchall()
         counts = connection.execute("SELECT DISTINCT spectrum_count FROM spectrum_catalogs").fetchall()
-    assert [(catalog_id, last) for catalog_id, last, _ in stored] == [("source-catalog", 2999)]
+    assert sorted((catalog_id, last) for catalog_id, last, _ in stored) == [("copy-catalog", 2999), ("source-catalog", 2999)]
     assert counts == [(3000,)]
     index = SpectrumIndex(stored[0][2])
     assert_same(index.row(2999), rows[2999])

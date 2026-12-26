@@ -2,12 +2,17 @@ from __future__ import annotations
 
 import gzip
 import os
+import re
 import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from test_reader_upgrade import mzml_fixture
+
+from spectarr_extractor.mgf_spectra import MgfReader
+from spectarr_extractor.mzml_index import MzmlIndexFooter
 from spectarr_extractor.providers.mgf import MgfProvider
 from spectarr_extractor.spectra import (
     SpectrumAccessError,
@@ -262,6 +267,109 @@ class MgfTests(unittest.TestCase):
         with self.assertRaises(SpectrumAccessError) as raised:
             source.read("sample.mgf", ms_level=1, index=0)
         self.assertEqual(raised.exception.status, 404)
+
+    def test_every_chunk_size_finds_the_spectra_the_provider_finds(self) -> None:
+        text = (
+            "COM=demo\n\nBEGIN IONS\nTITLE=one \nPEPMASS=500.2\n100.0 10\nEND IONS\n"
+            "  begin ions\ntitle=two\n150.0 5\n160.0 6\nend ions  \n"
+            "BEGIN IONS\nTITLE=not BEGIN IONS\n120.0 8\nEND IONS\n"
+            "BEGIN IONS\nTITLE=one\n130.0 9\nEND IONS\n"
+            "BEGIN IONS\nTITLE=last\n140.0 1\n141.0 2"
+        )
+        for ending in ("\n", "\r\n"):
+            content = text.replace("\n", ending).encode()
+            path = self.root / "sample.mgf"
+            path.write_bytes(content)
+            observations: list = []
+            MgfProvider().extract(path, on_spectrum=observations.append)
+            expected = [(item.native_id, item.peak_count) for item in observations]
+            self.assertEqual(len(expected), 5)
+            for size in (1, 2, 7, 50, len(content)):
+                with self.subTest(ending=ending, size=size):
+                    chunks = (content[start : start + size] for start in range(0, len(content), size))
+                    with MgfReader(path, chunks) as reader:
+                        found = [(item.native_id, len(item.mz)) for item in reader.ms2]
+                        self.assertEqual(found, expected)
+                        self.assertEqual(list(reader.ms2["one"].mz), [100.0])
+                        self.assertEqual(list(reader.ms2[3].mz), [130.0])
+
+    def test_unpacks_only_as_far_as_the_requested_spectrum(self) -> None:
+        packed = self.root / "sample.mgf.gz"
+        packed.write_bytes(gzip.compress(MGF.encode()))
+        cache = UnpackedFiles(self.root / "cache", minimum_free_bytes=0)
+        with patch("spectarr_extractor.unpacked.CHUNK_BYTES", 40):
+            with MgfReader(*cache.unpack(packed, ".MGF")) as reader:
+                self.assertEqual(list(reader.ms2[0].mz), [100.0, 200.0])
+                self.assertEqual(len(reader.ms2.spans), 1)
+                self.assertIsNone(cache.cached(packed, ".MGF"))
+            self.assertEqual(list(cache.root.iterdir()), [])
+            with MgfReader(*cache.unpack(packed, ".MGF")) as reader:
+                self.assertEqual(list(reader.ms2["two scan=7"].mz), [150.0])
+                with self.assertRaises(KeyError):
+                    reader.ms2["missing"]
+                self.assertEqual(list(reader.ms2[2].mz), [120.0])
+        cached = cache.cached(packed, ".MGF")
+        assert cached is not None
+        self.assertEqual(cached.read_text(), MGF)
+
+
+def mzml_with(count: int, declared: int | None = None) -> str:
+    """The one-spectrum fixture with more spectra: scan=1 is MS1, scan=2 is MS2 and so on."""
+    head, rest = mzml_fixture().split("<spectrum ", 1)
+    record, tail = rest.split("</spectrum>", 1)
+    records = "".join(
+        "<spectrum "
+        + record.replace("scan=42", f"scan={number}")
+        .replace('index="0"', f'index="{number - 1}"')
+        .replace('"MS:1000511" value="2"', f'"MS:1000511" value="{number}"')
+        + "</spectrum>\n"
+        for number in range(1, count + 1)
+    )
+    return head.replace('count="1"', f'count="{declared or count}"') + records + tail
+
+
+class MzmlIndexTests(unittest.TestCase):
+    def setUp(self) -> None:
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+
+    @staticmethod
+    def footer(text: str, size: int = 64) -> bytes:
+        builder = MzmlIndexFooter()
+        content = text.encode()
+        for start in range(0, len(content), size):
+            builder.feed(content[start : start + size])
+        return builder.finish()
+
+    def test_offsets_point_at_each_spectrum_for_every_chunk_size(self) -> None:
+        text = mzml_with(3)
+        for size in (1, 5, 64, len(text)):
+            with self.subTest(size=size):
+                offsets = re.findall(r'idRef="([^"]+)">(\d+)<', self.footer(text, size).decode())
+                self.assertEqual(len(offsets), 3)
+                for identifier, offset in offsets:
+                    self.assertTrue(text[int(offset) :].startswith(f'<spectrum id="{identifier}"'))
+
+    def test_adds_nothing_when_the_records_cannot_be_trusted(self) -> None:
+        self.assertEqual(self.footer(mzml_with(2, declared=3)), b"")
+        self.assertEqual(self.footer(mzml_with(2).replace("scan=2", "scan=1")), b"")
+        self.assertEqual(self.footer(mzml_with(2) + "<indexListOffset>5</indexListOffset>"), b"")
+
+    def test_an_unpacked_file_opens_with_the_added_index(self) -> None:
+        packed = self.root / "sample.mzML.gz"
+        packed.write_bytes(gzip.compress(mzml_with(3).encode()))
+        source = SpxtacularSpectrumSource(self.root)
+        for level in (1, 2, 3):
+            with self.subTest(level=level):
+                native_id = f"controllerType=0 controllerNumber=1 scan={level}"
+                result = source.read("sample.mzML.gz", ms_level=level, native_id=native_id)
+                self.assertEqual(result["metadata"]["scan_number"], level)
+                self.assertEqual(result["arrays"]["mz"], [100.0, 200.0])
+                self.assertEqual(source.browse("sample.mzML.gz", ms_level=level)["total"], 1)
+        assert source.unpacked is not None
+        (copy,) = source.unpacked.root.iterdir()
+        self.assertIn(b"<indexListOffset>", copy.read_bytes())
 
 
 class UnpackedFilesTests(unittest.TestCase):

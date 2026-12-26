@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { api } from '../api/client'
@@ -49,6 +49,21 @@ it('searches by run name', async () => {
   await screen.findByText('Alpha run')
   fireEvent.change(screen.getByRole('textbox', { name: 'Search jobs by run' }), { target: { value: 'beta' } })
   await waitFor(() => expect(api.jobPage).toHaveBeenLastCalledWith(expect.objectContaining({ search: 'beta', offset: 0 })))
+})
+
+it('shows a response that takes longer than the refresh interval', async () => {
+  vi.useFakeTimers()
+  try {
+    vi.mocked(api.jobPage).mockImplementation(() => new Promise(resolve => { setTimeout(() => resolve({ items: [job], total: 1, counts }), 20_000) }))
+    setup()
+    await act(() => vi.advanceTimersByTimeAsync(20_500))
+    expect(screen.getByText('Alpha run')).toBeInTheDocument()
+    expect(api.jobPage).toHaveBeenCalledTimes(1)
+    await act(() => vi.advanceTimersByTimeAsync(3000))
+    expect(api.jobPage).toHaveBeenCalledTimes(2)
+  } finally {
+    vi.useRealTimers()
+  }
 })
 
 it('gives viewers no job actions', async () => {

@@ -31,10 +31,7 @@ def omit_spectrum_indexes(connection: sqlite3.Connection) -> None:
     if not connection.execute("SELECT 1 FROM sqlite_master WHERE name = 'spectrum_index_blocks'").fetchone():
         return
     with connection:
-        connection.execute(
-            "UPDATE spectrum_catalogs SET status = 'missing' "
-            "WHERE status = 'ready' AND id IN (SELECT catalog_id FROM spectrum_index_blocks)"
-        )
+        connection.execute("UPDATE spectrum_catalogs SET status = 'missing' WHERE status = 'ready'")
         connection.execute("DELETE FROM spectrum_index_blocks")
     connection.execute("VACUUM")
 

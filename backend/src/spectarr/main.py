@@ -29,7 +29,7 @@ from .platform_api import auth_router, platform_router
 from .storage import LocalArtifactStorage
 from .locking import maintenance_lock
 from .library_publication import LibraryPublication
-from .maintenance import guard_storage_mutation, sweep_storage
+from .maintenance import fail_abandoned_jobs, guard_storage_mutation, sweep_storage
 from .library import LibraryMaterializer
 from .browser_security import browser_request_error
 
@@ -73,6 +73,7 @@ async def lifespan(_app: FastAPI):
     async def maintenance_loop():
         while True:
             try:
+                await to_thread.run_sync(fail_abandoned_jobs)
                 await to_thread.run_sync(sweep_storage)
             except Exception:
                 logging.getLogger(__name__).exception("Storage maintenance failed")

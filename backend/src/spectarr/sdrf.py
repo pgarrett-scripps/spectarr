@@ -77,7 +77,10 @@ def parse_sdrf(content: bytes) -> tuple[list[str], list[list[str]]]:
     except UnicodeDecodeError as error:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "SDRF must be UTF-8 text") from error
     reader = csv.reader(io.StringIO(text, newline=""), delimiter="\t")
-    records = [[cell.strip() for cell in record] for record in reader]
+    try:
+        records = [[cell.strip() for cell in record] for record in reader]
+    except csv.Error as error:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, f"SDRF cannot be read: {error}") from error
     records = [record for record in records if any(record)]
     if not records:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "SDRF is empty")
@@ -277,6 +280,7 @@ def structural_validation(columns: list[str], rows: list[list[str]]) -> dict[str
         "comment[sdrf template]",
         "comment[associated data file]",
         "comment[associated file uri]",
+        "comment[modification parameters]",
     }
     for column, count in counts.items():
         if count > 1 and column not in repeatable:
@@ -393,6 +397,8 @@ def map_rows(
     artifacts_by_original = unique_index(artifacts, lambda artifact: artifact.original_filename)
     samples = [sample for experiment in project.experiments for sample in experiment.samples]
     samples_by_name = unique_index(samples, lambda sample: sample.name)
+    samples_by_experiment = {(sample.experiment_id, sample.name): sample for sample in samples}
+    known_names = {sample.name for sample in samples}
     mapped_runs: set[str] = set()
     mapped: list[dict[str, str | None]] = []
     pending_links: list[tuple[Run, Sample, str, dict[str, str]]] = []
@@ -404,7 +410,9 @@ def map_rows(
         if run is None and artifact is not None:
             run = artifact.run
         source_name = value_at(row, source_position)
-        sample = samples_by_name.get(source_name)
+        # Sample names are unique only within an experiment, so prefer the run's own.
+        sample = samples_by_experiment.get((run.experiment_id, source_name)) if run is not None else None
+        sample = sample or samples_by_name.get(source_name)
         if sample is None and run is not None and source_name and source_name not in RESERVED_VALUES:
             sample_metadata = {
                 normalized[index]: value
@@ -418,7 +426,10 @@ def map_rows(
             )
             session.add(sample)
             session.flush()
-            samples_by_name[source_name] = sample
+            samples_by_experiment[(run.experiment_id, source_name)] = sample
+            if source_name not in known_names:
+                samples_by_name[source_name] = sample
+                known_names.add(source_name)
         if run is not None:
             mapped_runs.add(run.id)
             comments = {

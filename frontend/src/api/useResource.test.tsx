@@ -81,3 +81,32 @@ it('keeps loaded results after a failed refresh but clears them for another rout
   expect(screen.getByText('empty')).toBeInTheDocument()
   expect(screen.queryByText('saved')).not.toBeInTheDocument()
 })
+
+it('lets a slow request finish when polled but replaces it on refresh and key changes', async () => {
+  const answers: Array<(value: string) => void> = []
+  const load = vi.fn(() => new Promise<string>(resolve => { answers.push(resolve) }))
+  let resource!: ReturnType<typeof useResource<string>>
+  function Harness({ id }: { id: string }) {
+    resource = useResource(load, 'empty', id)
+    return <span>{resource.data}</span>
+  }
+  const view = render(<Harness id="first" />)
+  act(() => resource.poll())
+  expect(load).toHaveBeenCalledTimes(1)
+  await act(async () => answers[0]('slow'))
+  expect(screen.getByText('slow')).toBeInTheDocument()
+
+  act(() => resource.poll())
+  expect(load).toHaveBeenCalledTimes(2)
+  act(() => resource.refresh())
+  expect(load).toHaveBeenCalledTimes(3)
+  await act(async () => answers[1]('before the action'))
+  expect(screen.getByText('slow')).toBeInTheDocument()
+
+  view.rerender(<Harness id="second" />)
+  expect(load).toHaveBeenCalledTimes(4)
+  await act(async () => answers[2]('other key'))
+  expect(screen.getByText('empty')).toBeInTheDocument()
+  await act(async () => answers[3]('second'))
+  expect(screen.getByText('second')).toBeInTheDocument()
+})

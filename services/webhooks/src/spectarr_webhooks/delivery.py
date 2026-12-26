@@ -89,6 +89,8 @@ class WebhookSender:
             return DeliveryOutcome("failed", error=str(unsafe))
         except (json.JSONDecodeError, UnicodeEncodeError) as invalid:
             return DeliveryOutcome("failed", error=f"Invalid canonical JSON body: {invalid}")
+        except ValueError as invalid:
+            return DeliveryOutcome("failed", error=f"Webhook URL is invalid: {invalid}")
         except (error.URLError, TimeoutError, OSError, HTTPException) as transport_error:
             reason = str(getattr(transport_error, "reason", transport_error))
             return DeliveryOutcome("retry", error=f"Webhook transport error: {reason}"[:10000])

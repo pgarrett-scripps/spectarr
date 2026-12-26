@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import os
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -11,7 +12,9 @@ from alembic.config import Config
 from httpx import AsyncClient
 from pydantic import ValidationError
 from spectarr.config import Settings, get_settings
+from spectarr.database import SessionLocal
 from spectarr.migrations import migration_root, upgrade_database
+from spectarr.models import WebhookDelivery
 from sqlalchemy import create_engine, inspect
 
 pytestmark = pytest.mark.anyio
@@ -935,6 +938,105 @@ async def test_agent_bundle_upload_and_manifest_deduplication(client: AsyncClien
     assert deduplicated.json()["artifact_id"] != artifact["id"]
 
 
+async def test_bundle_deduplication_does_not_depend_on_path_order(client: AsyncClient, auth_enabled) -> None:
+    _, admin_headers = await bootstrap(client)
+    hierarchy = await library_hierarchy(client, admin_headers)
+    agent = (
+        await client.post(
+            "/api/v1/agents/register",
+            json={"name": "ordered-agent"},
+            headers={**admin_headers, "Idempotency-Key": "ordered-agent"},
+        )
+    ).json()
+    headers = {"Authorization": f"Bearer {agent['token']}"}
+    # As text "a.b" sorts before "a/b", as path parts it sorts after.
+    contents = {"a/b": b"nested", "a.b": b"flat"}
+    payload = {
+        "run_id": hierarchy["run_id"],
+        "filename": "ordered.d",
+        "format": "vendor_directory",
+        "bundle_manifest": {
+            "root_name": "ordered.d",
+            "files": [
+                {"path": path, "size": len(content), "sha256": hashlib.sha256(content).hexdigest()}
+                for path, content in contents.items()
+            ],
+        },
+    }
+    upload = (
+        await client.post("/api/v1/upload-sessions", json=payload, headers={**headers, "Idempotency-Key": "one"})
+    ).json()
+    for path, content in contents.items():
+        response = await client.patch(
+            f"/api/v1/upload-sessions/{upload['id']}/files/{path}",
+            content=content,
+            headers={**headers, "Upload-Offset": "0"},
+        )
+        assert response.status_code == 204, response.text
+    completed = await client.post(f"/api/v1/upload-sessions/{upload['id']}/complete", headers=headers)
+    assert completed.status_code == 200, completed.text
+    repeated = await client.post(
+        "/api/v1/upload-sessions", json=payload, headers={**headers, "Idempotency-Key": "two"}
+    )
+    assert repeated.json()["state"] == "completed"
+    assert repeated.json()["artifact_id"] == completed.json()["artifact"]["id"]
+
+
+async def test_last_active_administrator_cannot_be_removed(client: AsyncClient, auth_enabled) -> None:
+    body, headers = await bootstrap(client)
+    path = f"/api/v1/users/{body['user']['id']}"
+    for change in ({"role": "viewer"}, {"active": False}):
+        assert (await client.patch(path, json=change, headers=headers)).status_code == 409
+    assert (await client.get("/api/v1/users", headers=headers)).status_code == 200
+    second = await client.post(
+        "/api/v1/users",
+        json={"username": "second", "password": "very-secure-second-password", "role": "admin"},
+        headers=headers,
+    )
+    assert second.status_code == 201, second.text
+    assert (await client.patch(path, json={"role": "viewer"}, headers=headers)).status_code == 200
+
+
+async def test_demotion_revokes_only_tokens_beyond_the_new_role(client: AsyncClient, auth_enabled) -> None:
+    _, headers = await bootstrap(client)
+    users = [
+        (
+            await client.post(
+                "/api/v1/users",
+                json={"username": name, "password": "very-secure-other-password", "role": "admin"},
+                headers=headers,
+            )
+        ).json()
+        for name in ("demoted", "unrelated")
+    ]
+
+    async def token(user: dict, scopes: list[str]) -> dict[str, str]:
+        response = await client.post(
+            "/api/v1/tokens", json={"user_id": user["id"], "name": "script", "scopes": scopes}, headers=headers
+        )
+        assert response.status_code == 201, response.text
+        return {"Authorization": f"Bearer {response.json()['token']}"}
+
+    full = await token(users[0], ["*"])
+    writer = await token(users[0], ["library:read", "library:write"])
+    reader = await token(users[0], ["library:read"])
+    unrelated = await token(users[1], ["*"])
+
+    async def statuses() -> list[int]:
+        return [
+            (await client.get("/api/v1/projects", headers=item)).status_code
+            for item in (full, writer, reader, unrelated)
+        ]
+
+    path = f"/api/v1/users/{users[0]['id']}"
+    assert (await client.patch(path, json={"display_name": "Renamed"}, headers=headers)).status_code == 200
+    assert await statuses() == [200, 200, 200, 200]
+    assert (await client.patch(path, json={"role": "operator"}, headers=headers)).status_code == 200
+    assert await statuses() == [401, 200, 200, 200]
+    assert (await client.patch(path, json={"role": "viewer"}, headers=headers)).status_code == 200
+    assert await statuses() == [401, 401, 200, 200]
+
+
 async def test_webhook_outbox_delivery_is_worker_driven(client: AsyncClient, auth_enabled) -> None:
     _, admin_headers = await bootstrap(client)
     webhook = await client.post(
@@ -958,6 +1060,12 @@ async def test_webhook_outbox_delivery_is_worker_driven(client: AsyncClient, aut
     )
     assert claimed.status_code == 200
     assert claimed.json()["signing_secret"].startswith("whsec_")
+    due = "/api/v1/webhook-deliveries?status_filter=retry"
+    assert (await client.get(due, headers=admin_headers)).json() == []
+    with SessionLocal() as session:
+        session.get(WebhookDelivery, deliveries[0]["id"]).lease_expires_at = datetime.now(timezone.utc) - timedelta(minutes=1)
+        session.commit()
+    assert [item["id"] for item in (await client.get(due, headers=admin_headers)).json()] == [deliveries[0]["id"]]
     delivered = await client.patch(
         f"/api/v1/webhook-deliveries/{deliveries[0]['id']}",
         json={"status": "delivered", "response_status": 204},

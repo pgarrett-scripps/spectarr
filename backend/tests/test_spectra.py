@@ -231,7 +231,9 @@ async def test_persistent_catalog_filters_pages_and_reads_selected_row(
     finally:
         app.dependency_overrides.pop(get_spectrum_reader, None)
     assert selected.status_code == 200, selected.text
-    assert reader.requests[0]["native_id"] == "scan=11"
+    # MGF titles can repeat, so the reader gets the position.
+    assert reader.requests[0]["native_id"] is None
+    assert reader.requests[0]["index"] == 1
     assert selected.json()["metadata"]["scan_number"] == 11
     assert selected.json()["metadata"]["native_id"] == "scan=11"
 

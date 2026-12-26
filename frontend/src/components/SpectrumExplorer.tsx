@@ -8,8 +8,8 @@ import { SpectrumPlot } from './SpectrumPlot'
 import { formatMinutes, precursorLabel, spectrumTitle } from './spectrumFormat'
 import type { Artifact, Job, SpectrumQueryRequest, SpectrumSummary, SpxtacularSpectrum } from '../types'
 
-type Level = 1 | 2
-type Target = { seconds: number } | { scan: number }
+type Level = number
+type Target = { seconds: number } | { scan: number, found?: SpectrumSummary }
 
 interface Filters {
   precursorMin: string
@@ -28,6 +28,7 @@ interface View {
 }
 
 interface ScanList {
+  version: number
   items: SpectrumSummary[]
   total: number
   before: SpectrumQueryRequest | null
@@ -81,13 +82,14 @@ function Viewer({ canBuild = true, files, first, preferredMsLevel, spectrumCount
   const level = levels.includes(requested.level) ? requested.level : levels[0]
   const view = useMemo(() => requested.level === level ? requested : { ...requested, level }, [requested, level])
   const selectedId = selected?.id
+  const openFile = useRef(view.artifactId)
 
   useEffect(() => {
     const version = ++listVersion.current
     extending.current = false
     loadScans(loadQuery, view).then(value => {
       if (version !== listVersion.current) return
-      setList(value)
+      setList({ ...value, version })
       setNeedsIndex(false)
       setIndexJob(null)
       setListError(null)
@@ -102,12 +104,14 @@ function Viewer({ canBuild = true, files, first, preferredMsLevel, spectrumCount
 
   useEffect(() => {
     if (!needsIndex) return
+    let active = true
     const timer = window.setInterval(() => {
       if (!indexJob) {
         setView(current => ({ ...current }))
         return
       }
       loadJob(indexJob.id).then(job => {
+        if (!active) return
         if (job.status === 'failed' || job.status === 'cancelled') {
           setIndexJob(null)
           setIndexError(job.detail || 'Indexing failed.')
@@ -115,9 +119,12 @@ function Viewer({ canBuild = true, files, first, preferredMsLevel, spectrumCount
           setIndexJob(job)
           if (job.status === 'complete') setView(current => ({ ...current }))
         }
-      }).catch(reason => setIndexError(messageOf(reason, 'Could not check indexing progress.')))
+      }).catch(reason => { if (active) setIndexError(messageOf(reason, 'Could not check indexing progress.')) })
     }, indexPollMilliseconds)
-    return () => window.clearInterval(timer)
+    return () => {
+      active = false
+      window.clearInterval(timer)
+    }
   }, [indexJob, loadJob, needsIndex])
 
   useEffect(() => {
@@ -145,8 +152,8 @@ function Viewer({ canBuild = true, files, first, preferredMsLevel, spectrumCount
 
   const extend = useCallback(async (side: 'before' | 'after'): Promise<SpectrumSummary[]> => {
     const request = list?.[side]
-    if (!request || extending.current) return []
-    const version = listVersion.current
+    if (!request || extending.current || list.version !== listVersion.current) return []
+    const version = list.version
     extending.current = true
     try {
       const page = await loadQuery(view.artifactId, request)
@@ -176,11 +183,12 @@ function Viewer({ canBuild = true, files, first, preferredMsLevel, spectrumCount
 
   const show = (change: Partial<View>) => {
     window.clearTimeout(filterTimer.current)
-    setView(current => ({ ...current, target: targetOf(selected), ...change }))
+    setView(current => ({ ...current, filters: validFilters(draft) ? draft : current.filters, target: targetOf(selected), ...change }))
   }
 
   const changeFile = (artifactId: string) => {
     const next = files.find(candidate => candidate.id === artifactId) ?? first
+    openFile.current = artifactId
     setList(null)
     setSelected(null)
     setSpectrum(null)
@@ -196,9 +204,7 @@ function Viewer({ canBuild = true, files, first, preferredMsLevel, spectrumCount
   const changeFilters = (next: Filters) => {
     setDraft(next)
     window.clearTimeout(filterTimer.current)
-    if (!invalidRange(next.precursorMin, next.precursorMax) && !invalidRange(next.rtMin, next.rtMax)) {
-      filterTimer.current = window.setTimeout(() => show({ filters: next }), 300)
-    }
+    if (validFilters(next)) filterTimer.current = window.setTimeout(() => show({ filters: next }), 300)
   }
   const clearFilters = () => {
     setDraft(noFilters)
@@ -223,8 +229,10 @@ function Viewer({ canBuild = true, files, first, preferredMsLevel, spectrumCount
     const scan = Number(new FormData(form).get('scan'))
     if (!Number.isInteger(scan) || scan <= 0) return
     setScanMessage(null)
+    const { artifactId } = view
     try {
-      const found = (await loadQuery(view.artifactId, { msLevels: levels, scanNumberMin: scan, scanNumberMax: scan, limit: 1 })).items[0]
+      const found = (await loadQuery(artifactId, { msLevels: levels, scanNumberMin: scan, scanNumberMax: scan, limit: 1 })).items[0]
+      if (openFile.current !== artifactId) return
       if (!found) {
         setScanMessage(`No scan ${scan} in this file.`)
         return
@@ -232,18 +240,20 @@ function Viewer({ canBuild = true, files, first, preferredMsLevel, spectrumCount
       form.reset()
       setDraft(noFilters)
       setSelected(found)
-      show({ level: found.ms_level === 1 ? 1 : 2, filters: noFilters, target: targetOf(found) })
+      show({ level: found.ms_level, filters: noFilters, target: { scan, found } })
     } catch (reason) {
-      setScanMessage(messageOf(reason, 'Could not look up that scan.'))
+      if (openFile.current === artifactId) setScanMessage(messageOf(reason, 'Could not look up that scan.'))
     }
   }
 
   const startIndex = async () => {
     setIndexError(null)
+    const { artifactId } = view
     try {
-      setIndexJob(await buildCatalog(view.artifactId, true))
+      const job = await buildCatalog(artifactId, true)
+      if (openFile.current === artifactId) setIndexJob(job)
     } catch (reason) {
-      setIndexError(messageOf(reason, 'Could not start indexing.'))
+      if (openFile.current === artifactId) setIndexError(messageOf(reason, 'Could not start indexing.'))
     }
   }
 
@@ -270,8 +280,8 @@ function Viewer({ canBuild = true, files, first, preferredMsLevel, spectrumCount
       {fileSelect}
     </div>
     {filtersOpen && <div className="viewer-filters">
-      {view.level === 2 && <Range label="Precursor m/z" min={draft.precursorMin} max={draft.precursorMax} onChange={(precursorMin, precursorMax) => changeFilters({ ...draft, precursorMin, precursorMax })} />}
-      {view.level === 2 && <label><span>Charge</span><input value={draft.charge} placeholder="2, 3" onChange={event => changeFilters({ ...draft, charge: event.target.value })} /></label>}
+      {view.level > 1 && <Range label="Precursor m/z" min={draft.precursorMin} max={draft.precursorMax} onChange={(precursorMin, precursorMax) => changeFilters({ ...draft, precursorMin, precursorMax })} />}
+      {view.level > 1 && <label><span>Charge</span><input value={draft.charge} placeholder="2, 3" onChange={event => changeFilters({ ...draft, charge: event.target.value })} /></label>}
       <Range label="Time (min)" min={draft.rtMin} max={draft.rtMax} onChange={(rtMin, rtMax) => changeFilters({ ...draft, rtMin, rtMax })} />
       <label><span>Minimum peaks</span><input type="number" min="0" value={draft.peaksMin} onChange={event => changeFilters({ ...draft, peaksMin: event.target.value })} /></label>
     </div>}
@@ -279,7 +289,7 @@ function Viewer({ canBuild = true, files, first, preferredMsLevel, spectrumCount
     {chromatogram.some(point => point.time !== chromatogram[0].time) && <SpectrumChromatogram points={chromatogram} selectedMinutes={selected?.rt === null || selected?.rt === undefined ? null : selected.rt / 60} onSelect={selectTime} />}
     <div className="viewer-body">
       {!list ? <div className="viewer-list viewer-message">{!listError && <LoaderCircle className="spin" size={18} aria-label="Loading scans" />}</div>
-        : list.items.length ? <SpectrumList items={list.items} total={list.total} level={view.level} selectedId={selectedId} onSelect={setSelected} onStep={direction => void step(direction)} onReachStart={() => void extend('before')} onReachEnd={() => void extend('after')} />
+        : list.items.length ? <SpectrumList key={list.version} items={list.items} total={list.total} level={view.level} selectedId={selectedId} onSelect={setSelected} onStep={direction => void step(direction)} onReachStart={() => void extend('before')} onReachEnd={() => void extend('after')} />
           : <div className="viewer-list viewer-message"><p>{filterCount ? 'No scans match these filters.' : `No MS${view.level} scans.`}</p>{filterCount > 0 && <button className="button button-secondary" type="button" onClick={clearFilters}>Clear filters</button>}</div>}
       <section className="viewer-spectrum" aria-label="Spectrum" aria-busy={spectrumLoading}>
         {selected && <header>
@@ -321,7 +331,7 @@ function SpectrumFacts({ spectrum }: { spectrum: SpxtacularSpectrum }) {
   return <dl className="viewer-facts">{facts.flatMap(([label, value]) => value ? [<div key={label}><dt>{label}</dt><dd>{value}</dd></div>] : [])}</dl>
 }
 
-async function loadScans(loadQuery: typeof api.querySpectra, view: View): Promise<ScanList> {
+async function loadScans(loadQuery: typeof api.querySpectra, view: View): Promise<Omit<ScanList, 'version'>> {
   const base = scanQuery(view)
   if (!view.target) {
     const page = await loadQuery(view.artifactId, base)
@@ -330,12 +340,9 @@ async function loadScans(loadQuery: typeof api.querySpectra, view: View): Promis
   const earlier = narrowed({ ...base, direction: 'desc' }, view.target, 'max')
   const later = narrowed(base, view.target, 'min')
   const [previous, following] = await Promise.all([earlier && loadQuery(view.artifactId, earlier), later && loadQuery(view.artifactId, later)])
-  const known = new Set(previous?.items.map(item => item.id))
-  const added = following?.items.filter(item => !known.has(item.id)) ?? []
-  const shared = (following?.items.length ?? 0) - added.length
   return {
-    items: [...[...previous?.items ?? []].reverse(), ...added],
-    total: (previous?.total ?? 0) + (following?.total ?? 0) - shared,
+    items: [...[...previous?.items ?? []].reverse(), ...following?.items ?? []],
+    total: (previous?.total ?? 0) + (following?.total ?? 0),
     before: earlier && previous?.next_cursor ? { ...earlier, cursor: previous.next_cursor } : null,
     after: later && following?.next_cursor ? { ...later, cursor: following.next_cursor } : null
   }
@@ -344,7 +351,7 @@ async function loadScans(loadQuery: typeof api.querySpectra, view: View): Promis
 function scanQuery({ level, filters }: View): SpectrumQueryRequest {
   return {
     msLevels: [level],
-    ...level === 2 ? {
+    ...level > 1 ? {
       precursorMzMin: numeric(filters.precursorMin),
       precursorMzMax: numeric(filters.precursorMax),
       charges: filters.charge.split(/[ ,]+/).flatMap(value => value && Number.isInteger(Number(value)) ? [Number(value)] : [])
@@ -358,11 +365,15 @@ function scanQuery({ level, filters }: View): SpectrumQueryRequest {
   }
 }
 
+// The two sides must not overlap: more scans can share one time than fit on a page.
 function narrowed(query: SpectrumQueryRequest, target: Target, side: 'min' | 'max'): SpectrumQueryRequest | null {
-  if ('scan' in target) return side === 'min' ? { ...query, scanNumberMin: target.scan } : { ...query, scanNumberMax: target.scan }
+  if ('scan' in target) {
+    if (side === 'min') return { ...query, scanNumberMin: target.scan }
+    return target.scan > 0 ? { ...query, scanNumberMax: target.scan - 1 } : null
+  }
   const minimum = side === 'min' ? Math.max(query.retentionTimeMin ?? 0, target.seconds) : query.retentionTimeMin
-  const maximum = side === 'max' ? Math.min(query.retentionTimeMax ?? Infinity, target.seconds) : query.retentionTimeMax
-  return minimum !== undefined && maximum !== undefined && minimum > maximum ? null : { ...query, retentionTimeMin: minimum, retentionTimeMax: maximum }
+  const maximum = side === 'max' ? Math.min(query.retentionTimeMax ?? Infinity, target.seconds - 1e-6) : query.retentionTimeMax
+  return maximum !== undefined && (minimum ?? 0) > maximum ? null : { ...query, retentionTimeMin: minimum, retentionTimeMax: maximum }
 }
 
 function targetOf(item: SpectrumSummary | null): Target | null {
@@ -379,6 +390,7 @@ function strongestTime(points: Array<{ time: number, intensity: number }>): Targ
 function nearestItem(items: SpectrumSummary[], target: Target | null): SpectrumSummary | null {
   if (!items.length) return null
   if (!target) return items[0]
+  if ('found' in target && target.found) return target.found
   const distance = (item: SpectrumSummary) => 'scan' in target ? Math.abs((item.scan_number ?? Infinity) - target.scan) : Math.abs((item.rt ?? Infinity) - target.seconds)
   return items.reduce((best, item) => distance(item) < distance(best) ? item : best)
 }
@@ -391,7 +403,7 @@ function preferredArtifact(files: Artifact[]): Artifact | undefined {
 
 function availableLevels(file: Artifact, counts?: Record<string, number>): Level[] {
   if (ms2Formats.has(file.format)) return [2]
-  const levels = ([1, 2] as const).filter(level => (counts?.[level] ?? 0) > 0)
+  const levels = Object.keys(counts ?? {}).map(Number).filter(level => level > 0 && counts![level] > 0).sort((a, b) => a - b)
   return levels.length ? levels : [1, 2]
 }
 
@@ -414,6 +426,10 @@ function invalidRange(min: string, max: string): boolean {
   const from = numeric(min)
   const to = numeric(max)
   return from !== undefined && to !== undefined && from > to
+}
+
+function validFilters(filters: Filters): boolean {
+  return !invalidRange(filters.precursorMin, filters.precursorMax) && !invalidRange(filters.rtMin, filters.rtMax)
 }
 
 function messageOf(reason: unknown, fallback: string): string {

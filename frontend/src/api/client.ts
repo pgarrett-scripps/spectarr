@@ -1102,14 +1102,14 @@ export const api = {
     method: 'POST',
     body: JSON.stringify({ extractor: 'spectarr-extractor', schema_version: '1.0', force })
   })),
-  spectrum: async (artifactId: string, selection: { msLevel: 1 | 2, index?: number, scanNumber?: number, nativeId?: string }): Promise<SpxtacularSpectrum> => {
+  spectrum: async (artifactId: string, selection: { msLevel: number, index?: number, scanNumber?: number, nativeId?: string }): Promise<SpxtacularSpectrum> => {
     const query = new URLSearchParams({ ms_level: String(selection.msLevel) })
     if (selection.index !== undefined) query.set('index', String(selection.index))
     if (selection.scanNumber !== undefined) query.set('scan_number', String(selection.scanNumber))
     if (selection.nativeId !== undefined) query.set('native_id', selection.nativeId)
     return request(`/artifacts/${encodeURIComponent(artifactId)}/spectrum?${query.toString()}`)
   },
-  spectra: async (artifactId: string, selection: { msLevel: 1 | 2, offset?: number, limit?: number, rtSeconds?: number, scanNumber?: number, nativeId?: string, precursorMz?: number }): Promise<SpectrumCatalogPage> => {
+  spectra: async (artifactId: string, selection: { msLevel: number, offset?: number, limit?: number, rtSeconds?: number, scanNumber?: number, nativeId?: string, precursorMz?: number }): Promise<SpectrumCatalogPage> => {
     const query = new URLSearchParams({
       ms_level: String(selection.msLevel),
       offset: String(selection.offset ?? 0),

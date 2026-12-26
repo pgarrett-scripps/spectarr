@@ -18,6 +18,8 @@ from sqlalchemy.orm import Session
 
 from .api import StorageDep, commit_or_conflict, create_artifact_record, fetch_or_404
 from .auth import (
+    LOCAL_PASSWORD_SENTINEL,
+    ROLE_SCOPES,
     Principal,
     hash_password,
     hash_secret,
@@ -318,9 +320,35 @@ def update_user(user_id: str, payload: UserUpdate, request: Request, session: Se
             status.HTTP_409_CONFLICT,
             "The active local administrator cannot be demoted or disabled",
         )
+    if (
+        settings.effective_auth_mode != "local"
+        and user.role == UserRole.ADMIN
+        and user.active
+        and (values.get("role", UserRole.ADMIN) != UserRole.ADMIN or values.get("active") is False)
+        and not session.scalar(
+            select(User.id).where(
+                User.id != user.id,
+                User.role == UserRole.ADMIN,
+                User.active.is_(True),
+                # The local-mode account has no password, so it cannot sign in here.
+                User.password_hash != LOCAL_PASSWORD_SENTINEL,
+            ).limit(1)
+        )
+    ):
+        raise HTTPException(status.HTTP_409_CONFLICT, "The last active administrator cannot be demoted or disabled")
+    previous_scopes = ROLE_SCOPES[user.role]
     password = values.pop("password", None)
     for field, value in values.items():
         setattr(user, field, value)
+    allowed_scopes = ROLE_SCOPES[user.role]
+    if "*" not in allowed_scopes and not previous_scopes <= allowed_scopes:
+        for token in session.scalars(
+            select(ApiToken).where(
+                ApiToken.user_id == user.id, ApiToken.kind == TokenKind.API, ApiToken.revoked_at.is_(None)
+            )
+        ):
+            if not set(token.scopes) <= allowed_scopes:
+                token.revoked_at = datetime.now(timezone.utc)
     if password:
         user.password_hash = hash_password(password)
     session.commit()
@@ -773,7 +801,8 @@ def create_upload_session(
         with upload_lock(existing_session.id):
             session.refresh(existing_session)
             recover_verification(session, existing_session)
-            if existing_session.state == UploadState.EXPIRED or (
+            failed = existing_session.state == UploadState.FAILED
+            if failed or existing_session.state == UploadState.EXPIRED or (
                 existing_session.state == UploadState.OPEN and aware_datetime(existing_session.expires_at) <= datetime.now(timezone.utc)
             ):
                 records = existing_session.parts if existing_session.bundle_manifest else [existing_session]
@@ -781,6 +810,9 @@ def create_upload_session(
                     path = Path(record.temporary_path)
                     path.parent.mkdir(parents=True, exist_ok=True)
                     path.touch(exist_ok=True)
+                    if failed:
+                        # The received bytes did not match the checksum, so start over.
+                        os.truncate(path, 0)
                     record.offset = path.stat().st_size
                 if existing_session.bundle_manifest:
                     existing_session.offset = sum(part.offset for part in existing_session.parts)
@@ -838,9 +870,9 @@ def create_upload_session(
                 filename=payload.filename,
                 format=payload.format,
                 role=payload.role,
-                total_size=payload.total_size or bundle_total_size(payload.bundle_manifest.model_dump()),
+                total_size=size,
                 expected_sha256=supplied_digest,
-                offset=payload.total_size or bundle_total_size(payload.bundle_manifest.model_dump()),
+                offset=size,
                 state=UploadState.COMPLETED,
                 artifact_id=target_artifact.id,
                 idempotency_key=idempotency_key,
@@ -859,9 +891,7 @@ def create_upload_session(
         filename=payload.filename,
         format=payload.format,
         role=payload.role,
-        total_size=payload.total_size or (
-            bundle_total_size(payload.bundle_manifest.model_dump()) if payload.bundle_manifest else None
-        ),
+        total_size=size,
         expected_sha256=supplied_digest,
         bundle_manifest=payload.bundle_manifest.model_dump() if payload.bundle_manifest else None,
         idempotency_key=idempotency_key,
@@ -983,8 +1013,6 @@ def complete_upload_session(
                     raise ValueError(f"Bundle file checksum or size mismatch: {part.relative_path}")
             stored = storage.ingest_path(Path(upload.temporary_path or ""))
         else:
-            if upload.offset != upload.total_size:
-                raise ValueError("Upload is incomplete")
             digest, size = hash_file(Path(upload.temporary_path or ""))
             if size != upload.total_size or not secrets.compare_digest(digest, upload.expected_sha256 or ""):
                 raise ValueError("Uploaded file checksum or size does not match")
@@ -1128,13 +1156,16 @@ def list_webhook_deliveries(
     if not principal.allows("jobs:read") and not principal.allows("admin"):
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Webhook delivery worker access required")
     query = select(WebhookDelivery).where(visibility(principal, WebhookDelivery)).order_by(WebhookDelivery.created_at, WebhookDelivery.id)
-    if status_filter:
+    now = datetime.now(timezone.utc)
+    due = or_(WebhookDelivery.next_attempt_at.is_(None), WebhookDelivery.next_attempt_at <= now)
+    if status_filter == "retry":
+        # A delivery whose worker stopped before reporting is due again when its lease ends.
+        abandoned = and_(WebhookDelivery.status == "delivering", WebhookDelivery.lease_expires_at < now)
+        query = query.where(or_(and_(WebhookDelivery.status == "retry", due), abandoned))
+    elif status_filter:
         query = query.where(WebhookDelivery.status == status_filter)
-    if status_filter in {"pending", "retry"}:
-        now = datetime.now(timezone.utc)
-        query = query.where(
-            or_(WebhookDelivery.next_attempt_at.is_(None), WebhookDelivery.next_attempt_at <= now)
-        )
+        if status_filter == "pending":
+            query = query.where(due)
     return list(session.scalars(query.limit(min(limit, 500))))
 
 
@@ -1393,6 +1424,9 @@ def owned_upload(session: Session, upload_id: str, principal: Principal) -> Uplo
         raise HTTPException(status.HTTP_410_GONE, "Upload session has expired")
     if upload.state == UploadState.EXPIRED:
         raise HTTPException(status.HTTP_410_GONE, "Upload session has expired")
+    if upload.state == UploadState.FAILED:
+        # Agents answer 410 by creating the session again, which resets it.
+        raise HTTPException(status.HTTP_410_GONE, "Upload session failed verification")
     if upload.state not in {UploadState.OPEN, UploadState.COMPLETED}:
         raise HTTPException(status.HTTP_409_CONFLICT, f"Upload session is {upload.state}")
     return upload

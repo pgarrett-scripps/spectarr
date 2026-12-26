@@ -27,14 +27,14 @@ export function RunDetail() {
   const { projectId: routeProjectId, runId = '', tab = 'summary' } = useParams()
   const resource = useResource<Run | null>(() => api.run(runId), null, runId, `run:${runId}`)
   const run = resource.data?.id === runId ? resource.data : null
-  const refresh = useRef(resource.refresh)
-  refresh.current = resource.refresh
+  const poll = useRef(resource.poll)
+  poll.current = resource.poll
 
   const busy = run?.status === 'processing' || (run?.processingJobs ?? []).some(isActive)
   useEffect(() => {
     if (!busy) return
     const timer = window.setInterval(() => {
-      if (!document.hidden) refresh.current()
+      if (!document.hidden) poll.current()
     }, 3000)
     return () => window.clearInterval(timer)
   }, [busy, runId])
@@ -192,7 +192,7 @@ function formatDuration(minutes?: number): string | undefined {
   return `${minutes.toFixed(1).replace(/\.0$/, '')} min`
 }
 
-function preferredMsLevel(run: Run): 1 | 2 {
-  const levels = run.extraction?.spectraByMsLevel
-  return levels && !levels['1'] && levels['2'] ? 2 : 1
+function preferredMsLevel(run: Run): number {
+  const levels = Object.entries(run.extraction?.spectraByMsLevel ?? {}).filter(([level, count]) => Number(level) > 0 && count > 0).map(([level]) => Number(level))
+  return levels.length ? Math.min(...levels) : 1
 }

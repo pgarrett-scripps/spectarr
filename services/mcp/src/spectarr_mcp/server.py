@@ -102,7 +102,7 @@ class SpectarrMcpServer:
         elif segments == ["processing", "profiles"]:
             value = self.api.get("/api/v1/recipes")
         elif segments == ["processing", "batches"]:
-            value = self.api.get("/api/v1/processing-batches")
+            value = self._list_all("/api/v1/processing-batches", limit=200)
         elif len(segments) == 3 and segments[:2] == ["processing", "batches"]:
             value = self.api.get(f"/api/v1/processing-batches/{self._identifier(segments[2])}")
         elif segments == ["audit", "status"]:
@@ -117,12 +117,20 @@ class SpectarrMcpServer:
             ]
         }
 
+    def _list_all(self, path: str, query: dict[str, Any] | None = None, limit: int = 500) -> list[Any]:
+        items: list[Any] = []
+        while True:
+            page = self.api.get(path, {**(query or {}), "offset": len(items), "limit": limit})
+            items.extend(page)
+            if len(page) < limit:
+                return items
+
     def call_tool(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         if name == "list_projects":
-            value = self.api.get("/api/v1/projects")
+            value = self._list_all("/api/v1/projects")
         elif name == "list_experiments":
-            query = {"project_id": self._required_id(arguments, "project_id")} if "project_id" in arguments else None
-            value = self.api.get("/api/v1/experiments", query)
+            query = {"project_id": self._required_id(arguments, "project_id")} if "project_id" in arguments else {}
+            value = self._list_all("/api/v1/experiments", query)
         elif name == "search_external_entries":
             query = {"project_id": self._required_id(arguments, "project_id"),
                      "limit": self._integer(arguments.get("limit", 50), "limit", 1, 100)}
@@ -160,7 +168,7 @@ class SpectarrMcpServer:
         elif name == "list_processing_profiles":
             value = self.api.get("/api/v1/recipes")
         elif name == "list_processing_batches":
-            value = self.api.get("/api/v1/processing-batches")
+            value = self._list_all("/api/v1/processing-batches", limit=200)
         elif name == "get_processing_batch":
             batch_id = self._required_id(arguments, "batch_id")
             value = self.api.get(f"/api/v1/processing-batches/{batch_id}")

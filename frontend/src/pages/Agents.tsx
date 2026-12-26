@@ -29,10 +29,10 @@ export function Agents() {
   const [credentials, setCredentials] = useState<Credentials | null>(null)
   const [updating, setUpdating] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const refresh = useRef(agents.refresh)
-  refresh.current = agents.refresh
+  const poll = useRef(agents.poll)
+  poll.current = agents.poll
   useEffect(() => {
-    const timer = window.setInterval(() => { if (!document.hidden) refresh.current() }, 15_000)
+    const timer = window.setInterval(() => { if (!document.hidden) poll.current() }, 15_000)
     return () => window.clearInterval(timer)
   }, [])
 

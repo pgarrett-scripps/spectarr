@@ -22,13 +22,13 @@ function statusLabel(data: BackupStatus) {
 
 export function BackupSettings() {
   const resource = useResource(api.backups, null)
-  const refresh = useRef(resource.refresh)
-  refresh.current = resource.refresh
+  const poll = useRef(resource.poll)
+  poll.current = resource.poll
   const [working, setWorking] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [saveError, setSaveError] = useState<string | null>(null)
   useEffect(() => {
-    const timer = window.setInterval(() => refresh.current(), 5000)
+    const timer = window.setInterval(() => poll.current(), 5000)
     return () => window.clearInterval(timer)
   }, [])
   const act = async (action: () => Promise<unknown>, report: (message: string | null) => void) => {

@@ -98,7 +98,6 @@ from .spectrum_catalogs import (
     add_entries,
     delete_unused_catalogs,
     drop_blocks,
-    drop_copies,
     load_index,
     merged_index,
     ready_catalog,
@@ -537,7 +536,7 @@ def export_project_sdrf(project_id: str, session: SessionDep) -> Response:
     return Response(
         serialize_sdrf(document.columns, [row.values for row in document.rows]),
         media_type="text/tab-separated-values; charset=utf-8",
-        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(filename)}"},
     )
 
 
@@ -1252,7 +1251,6 @@ def complete_spectrum_catalog(
     catalog.spectrum_count = actual_count
     session.commit()
     delete_unused_catalogs(session, artifact_id)
-    drop_copies(session, catalog)
     session.refresh(catalog)
     return _spectrum_catalog_view(catalog)
 
@@ -1370,15 +1368,17 @@ async def get_catalog_spectrum(
     entry = index.find(int(entry_id)) if index and entry_id.isdecimal() else None
     if entry is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Spectrum catalog entry not found")
+    # MGF titles can repeat, so only the position is certain there.
+    native_id = None if fetch_or_404(session, Artifact, artifact_id).format == "MGF" else entry["native_id"]
     payload = await get_artifact_spectrum(
         artifact_id,
         session,
         storage,
         spectrum_reader,
         ms_level=entry["ms_level"],
-        index=None if entry["native_id"] else entry["ms_level_index"],
+        index=None if native_id else entry["ms_level_index"],
         scan_number=None,
-        native_id=entry["native_id"],
+        native_id=native_id,
     )
     metadata = payload.get("metadata")
     if isinstance(metadata, dict):
@@ -1408,7 +1408,7 @@ async def browse_artifact_spectra(
     session: SessionDep,
     storage: StorageDep,
     spectrum_reader: SpectrumReaderDep,
-    ms_level: int = Query(1, ge=1, le=2),
+    ms_level: int = Query(1, ge=1, le=100),
     offset: int = Query(0, ge=0, le=10_000_000),
     limit: int = Query(25, ge=1, le=100),
     rt_seconds: float | None = Query(None, ge=0),
@@ -1476,7 +1476,7 @@ async def get_artifact_spectrum(
     session: SessionDep,
     storage: StorageDep,
     spectrum_reader: SpectrumReaderDep,
-    ms_level: int = Query(1, ge=1, le=2),
+    ms_level: int = Query(1, ge=1, le=100),
     index: int | None = Query(None, ge=0, le=10_000_000),
     scan_number: int | None = Query(None, ge=0),
     native_id: str | None = Query(None, min_length=1, max_length=2048),
@@ -1799,9 +1799,10 @@ def requeue_job(job: Job) -> None:
     job.finished_at = None
     job.worker_id = None
     job.lease_expires_at = None
-    # A person asking again gets a fresh set of attempts.
+    # A person asking again gets new attempts. The count itself never goes back, because
+    # update_job uses it to turn away a worker that still reports on an earlier attempt.
     if job.attempts >= job.max_attempts:
-        job.attempts = 0
+        job.max_attempts = job.attempts + 3
 
 
 @router.get("/jobs", tags=["jobs"])

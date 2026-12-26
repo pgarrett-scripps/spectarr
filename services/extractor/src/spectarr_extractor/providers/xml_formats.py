@@ -37,6 +37,30 @@ MZML_VALUES = {
 }
 
 
+# Short names, as rawbridge reports them for vendor files.
+DISSOCIATION = {
+    "MS:1000133": "CID",
+    "MS:1000135": "PSD",
+    "MS:1000136": "SID",
+    "MS:1000242": "BIRD",
+    "MS:1000250": "ECD",
+    "MS:1000262": "IRMPD",
+    "MS:1000422": "HCD",
+    "MS:1000435": "PD",
+    "MS:1000598": "ETD",
+    "MS:1000599": "PQD",
+    "MS:1002472": "CID",
+    "MS:1002481": "HCD",
+    "MS:1002631": "EThcD",
+    "MS:1002678": "HCD",
+    "MS:1002679": "CID",
+    "MS:1003246": "UVPD",
+    "MS:1003247": "NETD",
+    "MS:1003294": "EAD",
+}
+COMBINED_DISSOCIATION = {frozenset(("ETD", "HCD")): "EThcD", frozenset(("ETD", "CID")): "ETciD"}
+
+
 class MzmlProvider:
     name = "spectarr-mzml"
     version = "1"
@@ -75,6 +99,8 @@ class _MzmlHandler:
         self.declared_spectrum_count: int | None = None
         self.instrument_models: set[str] = set()
         self.run_is_dia = False
+        self.groups: dict[str, list[dict[str, str]]] = {}
+        self.open_group: list[dict[str, str]] | None = None
 
     def start(self, name: str, attributes: dict[str, str]) -> None:
         element = _local(name)
@@ -91,11 +117,22 @@ class _MzmlHandler:
                 peak_count=_integer(attrs.get("defaultArrayLength")),
                 dia=self.run_is_dia,
             )
+        elif element == "referenceableParamGroup":
+            self.open_group = self.groups.setdefault(attrs.get("id", ""), [])
+        elif element == "referenceableParamGroupRef":
+            for shared in self.groups.get(attrs.get("ref", ""), ()):
+                self._cv_param(shared)
         elif element == "cvParam":
-            self._cv_param(attrs)
+            if self.open_group is not None:
+                self.open_group.append(attrs)
+            else:
+                self._cv_param(attrs)
 
     def end(self, name: str) -> None:
-        if _local(name) == "spectrum" and self.current is not None:
+        element = _local(name)
+        if element == "referenceableParamGroup":
+            self.open_group = None
+        elif element == "spectrum" and self.current is not None:
             self.builder.add(self.current)
             self.current = None
 
@@ -114,8 +151,14 @@ class _MzmlHandler:
         field_name = MZML_VALUES.get(accession)
         if "ion mobility array" in lowered_name or "drift time array" in lowered_name:
             self.current.ion_mobility_present = True
-        if "activation" in lowered_name and "energy" not in lowered_name:
-            self.current.activation_type = attrs.get("name") or accession
+        if accession in DISSOCIATION:
+            earlier, added = self.current.activation_type, DISSOCIATION[accession]
+            if earlier is None:
+                self.current.activation_type = added
+            elif added not in earlier.split("+"):
+                self.current.activation_type = COMBINED_DISSOCIATION.get(
+                    frozenset((earlier, added)), f"{earlier}+{added}"
+                )
         if field_name == "positive":
             self.current.polarity = "positive"
         elif field_name == "negative":
@@ -128,7 +171,9 @@ class _MzmlHandler:
             self.current.precursor_charge = _integer(value)
         elif field_name == "retention_time":
             seconds = _number(value)
-            if seconds is not None and attrs.get("unitName", "").lower().startswith("min"):
+            if seconds is not None and (
+                attrs.get("unitAccession") == "UO:0000031" or attrs.get("unitName", "").lower().startswith("min")
+            ):
                 seconds *= 60.0
             self.current.retention_time_seconds = seconds
         elif field_name:

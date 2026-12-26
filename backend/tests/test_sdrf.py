@@ -9,7 +9,7 @@ from unittest.mock import patch
 import pytest
 from httpx import AsyncClient
 
-from spectarr.sdrf import official_validation
+from spectarr.sdrf import official_validation, structural_validation
 
 
 pytestmark = pytest.mark.anyio
@@ -190,3 +190,73 @@ async def test_official_validator_reports_each_error_separately() -> None:
     ):
         result = official_validation(document, ontology=False)
     assert [item["message"] for item in result["messages"]] == ["Missing organism", "Missing instrument"]
+
+
+async def test_same_sample_name_in_two_experiments_maps_to_each_runs_own_sample(client: AsyncClient) -> None:
+    project = (await client.post("/api/v1/projects", json={"name": "Repeated samples"})).json()
+    expected = {}
+    for name in ("first", "second"):
+        experiment = (await client.post(
+            "/api/v1/experiments", json={"project_id": project["id"], "name": name}
+        )).json()
+        sample = (await client.post(
+            "/api/v1/samples", json={"experiment_id": experiment["id"], "name": "HeLa"}
+        )).json()
+        run = (await client.post(
+            "/api/v1/runs",
+            json={"experiment_id": experiment["id"], "sample_id": sample["id"], "name": f"{name}-run"},
+        )).json()
+        upload = await client.post(
+            f"/api/v1/runs/{run['id']}/artifacts/upload",
+            files={"file": (f"{name}.mzML", name.encode())},
+            data={"role": "source"},
+        )
+        assert upload.status_code == 201, upload.text
+        expected[run["id"]] = sample["id"]
+
+    path = f"/api/v1/projects/{project['id']}/sdrf"
+    generated = await client.post(f"{path}/generate")
+    assert generated.status_code == 200, generated.text
+    assert {row["run_id"]: row["sample_id"] for row in generated.json()["rows"]} == expected
+    exported = await client.get(f"{path}/export")
+    imported = await client.post(
+        f"{path}/import",
+        files={"file": ("study.sdrf.tsv", exported.content)},
+        data={"synchronize": "true"},
+    )
+    assert imported.status_code == 200, imported.text
+    assert {row["run_id"]: row["sample_id"] for row in imported.json()["rows"]} == expected
+
+
+def test_modification_parameters_may_repeat() -> None:
+    column = "comment[modification parameters]"
+    messages = structural_validation([column, column], [["NT=Oxidation", "NT=Carbamidomethyl"]])["messages"]
+    assert not [item for item in messages if item["code"] == "duplicate_column"]
+
+
+async def test_oversized_sdrf_cell_is_rejected(client: AsyncClient, hierarchy: dict[str, str]) -> None:
+    response = await client.post(
+        f"/api/v1/projects/{hierarchy['project_id']}/sdrf/import",
+        files={"file": ("huge.sdrf.tsv", b"source name\n" + b"x" * 131073)},
+    )
+    assert response.status_code == 422, response.text
+
+
+async def test_sdrf_export_supports_non_latin_filenames(client: AsyncClient, hierarchy: dict[str, str]) -> None:
+    path = f"/api/v1/projects/{hierarchy['project_id']}"
+    assert (await client.patch(path, json={"name": "研究"})).status_code == 200
+    upload = await client.post(
+        f"/api/v1/runs/{hierarchy['run_id']}/artifacts/upload",
+        files={"file": ("sample.mzML", b"mzML")},
+        data={"role": "source"},
+    )
+    assert upload.status_code == 201, upload.text
+    imported = await client.post(
+        f"{path}/sdrf/import", files={"file": ("研究.sdrf.tsv", b"source name\nHeLa\n")}
+    )
+    assert imported.status_code == 200, imported.text
+    exported = await client.get(f"{path}/sdrf/export")
+    assert exported.status_code == 200
+    assert exported.headers["content-disposition"] == (
+        "attachment; filename*=UTF-8''%E7%A0%94%E7%A9%B6.sdrf.tsv"
+    )

@@ -7,7 +7,7 @@ Spectarr stores source acquisitions as immutable, checksummed artifacts. It prov
 | Data | Import | Metadata and spectra | Conversion |
 | --- | --- | --- | --- |
 | mzML and gzipped mzML | File upload or server import | Native reader | Yes |
-| mzXML | File upload or server import | Native reader | Yes |
+| mzXML | File upload or server import | Metadata and scan list. Convert to mzML to view spectra | Yes |
 | MGF | File upload or server import | Native reader | Yes |
 | MS2 | File upload or server import | Native reader | Yes |
 | Thermo RAW | File upload, server import, or agent | Direct reader or mzML derivative | Yes |

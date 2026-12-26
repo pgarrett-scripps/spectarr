@@ -62,10 +62,12 @@ export function ExternalInventory({ projectId }: { projectId: string }) {
   const [busy, setBusy] = useState(false)
   const running = useRef(false)
   const generation = useRef(0)
+  const fetching = useRef(false)
   const cursor = cursors[cursors.length - 1]
 
   const load = useCallback(async () => {
     const current = ++generation.current
+    fetching.current = true
     try {
       const [folders, files, choices] = await Promise.all([externalApi.roots(projectId), externalApi.search(projectId, search, cursor), api.experiments(projectId)])
       const recent = await Promise.all(folders.items.map(async root => [root.id, (await externalApi.tasks(root.id)).items] as const))
@@ -78,13 +80,16 @@ export function ExternalInventory({ projectId }: { projectId: string }) {
     } catch (cause) {
       if (current === generation.current) setError(reason(cause))
     } finally {
-      if (current === generation.current) setLoading(false)
+      if (current === generation.current) {
+        fetching.current = false
+        setLoading(false)
+      }
     }
   }, [projectId, search, cursor])
 
   useEffect(() => {
     void load()
-    const timer = window.setInterval(() => void load(), 5000)
+    const timer = window.setInterval(() => { if (!fetching.current) void load() }, 5000)
     return () => {
       generation.current += 1
       window.clearInterval(timer)

@@ -5,6 +5,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from spxtacular import Reader
+
 from spectarr_extractor.models import BoundedSeries
 from spectarr_extractor.providers import ProviderRegistry
 from spectarr_extractor.providers.base import ProviderError
@@ -48,6 +50,74 @@ class ProviderTests(unittest.TestCase):
         self.assertEqual(result.qc_summary["spectrum_count"], 2)
         self.assertEqual(result.qc_summary["peak_count"]["max"], 2.0)
         self.assertEqual(result.qc_summary["mz_range"], {"min": 100.0, "max": 200.0})
+        self.assertEqual(result.qc_summary["retention_time_seconds"]["min"], 750.0)
+
+    def test_ms2_identity_and_charge_agree_with_the_viewer(self) -> None:
+        path = self.root / "sample.ms2"
+        path.write_text(
+            "S\t1\t1\t500.2\nI\tNativeID\tframe=1  scan=5\nI\tRTime\t2\nZ\t2\t999.4\nZ\t3\t1498.6\nD\t7\t9\n100 5\n"
+            "S\t2\t2\t600.4\n150 7\n"
+        )
+        observations: list = []
+        Ms2Provider().extract(path, on_spectrum=observations.append)
+        with Reader(path) as reader:
+            viewed = list(reader.ms2)
+        self.assertEqual([item.native_id for item in observations], ["frame=1  scan=5", "scan=2"])
+        self.assertEqual([item.native_id for item in observations], [item.native_id for item in viewed])
+        self.assertEqual([item.peak_count for item in observations], [1, 1])
+        self.assertEqual(observations[0].retention_time_seconds, viewed[0].rt)
+        self.assertEqual(observations[0].precursor_charge, viewed[0].precursors[0].charge)
+
+    def test_mgf_charges_and_scan_numbers(self) -> None:
+        headers = [
+            ("CHARGE=", None, None),
+            ("CHARGE=2-", -2, None),
+            ("CHARGE=-3", -3, None),
+            ("CHARGE=2+ and 3+", 2, None),
+            ("SCANS=12-14", None, 12),
+            ("TITLE=QE2_run 5 scan=77", None, 77),
+            ("TITLE=run01.1234.1234.2 File:run01.raw", None, 1234),
+            ("TITLE=88", None, 88),
+            ("TITLE=sample 3 of 9", None, None),
+        ]
+        path = self.root / "sample.mgf"
+        path.write_text("".join(f"BEGIN IONS\n{header}\n100 1\nEND IONS\n" for header, _, _ in headers))
+        observations: list = []
+        MgfProvider().extract(path, on_spectrum=observations.append)
+        self.assertEqual(
+            [(item.precursor_charge, item.scan_number) for item in observations],
+            [(charge, scan) for _, charge, scan in headers],
+        )
+
+    def test_mzml_shared_parameters_and_activation(self) -> None:
+        def spectrum(activation: str) -> str:
+            return (
+                '<spectrum id="s" defaultArrayLength="1"><referenceableParamGroupRef ref="shared"/>'
+                '<scanList><scan><cvParam accession="MS:1000016" value="2" unitAccession="UO:0000031"/></scan></scanList>'
+                f"<precursorList><precursor><activation>{activation}</activation></precursor></precursorList></spectrum>"
+            )
+
+        def term(accession: str, name: str) -> str:
+            return f'<cvParam accession="{accession}" name="{name}"/>'
+
+        hcd = term("MS:1000422", "beam-type collision-induced dissociation")
+        etd = term("MS:1000598", "electron transfer dissociation")
+        extra = term("MS:1002678", "supplemental beam-type collision-induced dissociation")
+        path = self.root / "sample.mzML"
+        path.write_text(
+            '<mzML><referenceableParamGroupList><referenceableParamGroup id="shared">'
+            '<cvParam accession="MS:1000511" name="ms level" value="2"/>'
+            '<cvParam accession="MS:1000130" name="positive scan"/>'
+            "</referenceableParamGroup></referenceableParamGroupList><run><spectrumList>"
+            + spectrum(hcd) + spectrum(etd + extra) + spectrum(extra + etd)
+            + "</spectrumList></run></mzML>"
+        )
+        observations: list = []
+        MzmlProvider().extract(path, on_spectrum=observations.append)
+        self.assertEqual([item.ms_level for item in observations], [2, 2, 2])
+        self.assertEqual(observations[0].polarity, "positive")
+        self.assertEqual(observations[0].retention_time_seconds, 120.0)
+        self.assertEqual([item.activation_type for item in observations], ["HCD", "EThcD", "EThcD"])
 
     def test_gzip_peak_lists_and_content_addressed_objects(self) -> None:
         fixtures = [
