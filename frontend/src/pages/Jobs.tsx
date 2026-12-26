@@ -48,8 +48,8 @@ export function Jobs() {
   const shown = useRef<JobPage | null>(null)
   if (resource.data) shown.current = resource.data
   const page = resource.data ?? shown.current
-  const refresh = useRef(resource.refresh)
-  refresh.current = resource.refresh
+  const poll = useRef(resource.poll)
+  poll.current = resource.poll
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -62,7 +62,7 @@ export function Jobs() {
   const active = (page?.counts.active ?? 0) > 0
   useEffect(() => {
     const timer = window.setInterval(() => {
-      if (!document.hidden) refresh.current()
+      if (!document.hidden) poll.current()
     }, active ? 3000 : 15000)
     return () => window.clearInterval(timer)
   }, [active])

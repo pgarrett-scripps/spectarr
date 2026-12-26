@@ -6,12 +6,12 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from spectarr.config import get_settings
 from spectarr.database import SessionLocal
 from spectarr.maintenance import maintenance_lock, sweep_storage, upload_lock
-from spectarr.models import Artifact, Experiment, ProcessingBatch, Project, Run, UploadSession, UploadState
+from spectarr.models import Artifact, Experiment, Job, ProcessingBatch, Project, Run, UploadSession, UploadState
 from spectarr.storage import LocalArtifactStorage
 
 from test_platform import bootstrap
@@ -205,6 +205,107 @@ async def test_maintenance_preserves_active_uploads_and_referenced_objects(clien
     # An expired session can also restart after its staging payload was reclaimed.
     with SessionLocal() as session:
         assert session.get(UploadSession, abandoned['id']).state == 'expired'
+
+
+async def test_failed_upload_restarts_only_for_its_agent_and_still_checks_the_checksum(client, password_auth):
+    _, admin = await bootstrap(client)
+    _, _, run, _ = await secured_run(client, admin, 'Failed uploads')
+    content = b'correct content'
+    headers, payload, upload = await agent_upload(client, admin, run['id'], content, 'failing')
+    path = '/api/v1/upload-sessions/' + upload['id']
+
+    async def send(data):
+        response = await client.patch(path, headers={**headers, 'Upload-Offset': '0'}, content=data)
+        assert response.status_code == 204, response.text
+        return await client.post(path + '/complete', headers=headers)
+
+    for _ in range(2):
+        assert (await send(b'damaged content')).status_code == 422
+        assert (await client.get(path, headers=headers)).status_code == 410
+        restarted = await post(client, '/upload-sessions', headers, json=payload)
+        assert (restarted['id'], restarted['state'], restarted['offset']) == (upload['id'], 'open', 0)
+    assert (await send(b'damaged content')).status_code == 422
+
+    # The same key from another agent opens its own session and leaves this one alone.
+    other = await post(client, '/agents/register', admin, json={'name': 'Other agent'})
+    other_headers = {'Authorization': 'Bearer ' + other['token'], 'Idempotency-Key': 'failing'}
+    assert (await post(client, '/upload-sessions', other_headers, json=payload))['id'] != upload['id']
+    assert (await client.get(path, headers=other_headers)).status_code == 403
+    with SessionLocal() as session:
+        assert session.get(UploadSession, upload['id']).state == 'failed'
+    changed = {**payload, 'sha256': 'a' * 64}
+    assert (await client.post('/api/v1/upload-sessions', headers=headers, json=changed)).status_code == 409
+
+    await post(client, '/upload-sessions', headers, json=payload)
+    completed = await send(content)
+    assert completed.status_code == 200, completed.text
+    assert completed.json()['artifact']['sha256'] == payload['sha256']
+
+
+async def test_failed_bundle_upload_restarts_every_file(client, password_auth):
+    _, admin = await bootstrap(client)
+    _, _, run, _ = await secured_run(client, admin, 'Failed bundles')
+    agent = await post(client, '/agents/register', admin, json={'name': 'Bundle agent'})
+    headers = {'Authorization': 'Bearer ' + agent['token'], 'Idempotency-Key': 'bundle'}
+    contents = {'one.bin': b'first', 'sub/two.bin': b'second'}
+    files = [{'path': name, 'size': len(data), 'sha256': hashlib.sha256(data).hexdigest()} for name, data in contents.items()]
+    payload = {'run_id': run['id'], 'filename': 'run.d', 'format': 'vendor_directory', 'bundle_manifest': {'root_name': 'run.d', 'files': files}}
+    for damaged in (True, False):
+        upload = await post(client, '/upload-sessions', headers, json=payload)
+        path = '/api/v1/upload-sessions/' + upload['id']
+        assert upload['state'] == 'open' and all(part['offset'] == 0 for part in upload['files'])
+        for name, data in contents.items():
+            sent = b'x' * len(data) if damaged else data
+            response = await client.patch(f'{path}/files/{name}', headers={**headers, 'Upload-Offset': '0'}, content=sent)
+            assert response.status_code == 204, response.text
+        assert (await client.post(path + '/complete', headers=headers)).status_code == (422 if damaged else 200)
+
+
+async def test_upload_completes_when_the_recorded_offset_is_behind_the_file(client, password_auth):
+    _, admin = await bootstrap(client)
+    _, _, run, _ = await secured_run(client, admin, 'Stale offset')
+    content = b'fully received'
+    headers, _, upload = await agent_upload(client, admin, run['id'], content, 'stale')
+    # The server stopped after writing the bytes but before saving the offset.
+    with SessionLocal() as session:
+        Path(session.get(UploadSession, upload['id']).temporary_path).write_bytes(content)
+    completed = await client.post(f'/api/v1/upload-sessions/{upload["id"]}/complete', headers=headers)
+    assert completed.status_code == 200, completed.text
+
+
+async def test_zero_byte_agent_upload_completes_and_deduplicates(client, password_auth):
+    _, admin = await bootstrap(client)
+    _, _, run, _ = await secured_run(client, admin, 'Empty file')
+    headers, payload, upload = await agent_upload(client, admin, run['id'], b'', 'empty')
+    completed = await client.post(f'/api/v1/upload-sessions/{upload["id"]}/complete', headers=headers)
+    assert completed.status_code == 200, completed.text
+    assert completed.json()['artifact']['byte_size'] == 0
+    repeated = await post(client, '/upload-sessions', {**headers, 'Idempotency-Key': 'empty again'}, json=payload)
+    assert (repeated['state'], repeated['total_size']) == ('completed', 0)
+
+
+@pytest.mark.parametrize('removal_fails', [False, True])
+async def test_deleting_an_experiment_removes_only_its_upload_staging(client, password_auth, monkeypatch, removal_fails):
+    _, admin = await bootstrap(client)
+    _, experiment, run, _ = await secured_run(client, admin, 'Deleted')
+    _, _, other_run, _ = await secured_run(client, admin, 'Kept')
+    _, _, upload = await agent_upload(client, admin, run['id'], b'partial', 'deleted')
+    _, _, other = await agent_upload(client, admin, other_run['id'], b'other', 'kept')
+    staging = LocalArtifactStorage(get_settings().storage_root).staging / 'uploads'
+    with SessionLocal() as session:
+        session.execute(update(Job).values(state='canceled'))
+        session.commit()
+    if removal_fails:
+        def refuse(path):
+            raise PermissionError(path)
+
+        monkeypatch.setattr('spectarr.maintenance.shutil.rmtree', refuse)
+    response = await client.delete(f'/api/v1/experiments/{experiment["id"]}', params={'confirmation': 'Deleted'}, headers=admin)
+    assert response.status_code == 200, response.text
+    assert (staging / upload['id']).exists() == removal_fails
+    assert (staging / other['id']).exists()
+    with SessionLocal() as session:
+        assert session.get(Experiment, experiment['id']) is None
 
 
 async def test_large_ingestion_does_not_block_health_requests(client, hierarchy, monkeypatch):

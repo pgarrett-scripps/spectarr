@@ -8,6 +8,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from .library import LibraryMaterializer
+from .maintenance import cleanup_upload
 from .models import (
     Agent,
     Artifact,
@@ -21,6 +22,7 @@ from .models import (
     Project,
     Run,
     Sample,
+    UploadSession,
 )
 from .schemas import DerivedPurgePreviewRequest
 from .storage import LocalArtifactStorage
@@ -76,6 +78,7 @@ def delete_experiment(
     storage_keys = {artifact.storage_key for artifact in artifacts}
     run_manifest_paths = [materializer.run_manifest_key(run) for run in experiment.runs]
     run_ids = [run.id for run in experiment.runs]
+    uploads = list(session.scalars(select(UploadSession).where(UploadSession.run_id.in_(run_ids))))
     session.add(
         AuditLog(
             actor_type=actor_type,
@@ -93,6 +96,8 @@ def delete_experiment(
     session.execute(delete(Experiment).where(Experiment.id == experiment.id))
     session.commit()
 
+    for upload in uploads:
+        cleanup_upload(storage, upload)
     for path in library_paths + run_manifest_paths:
         storage.remove_library_key(path)
     for storage_key in storage_keys:

@@ -1,5 +1,5 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { MemoryRouter, Route, Routes } from 'react-router-dom'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { createMemoryRouter, RouterProvider } from 'react-router-dom'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { ApiError, api } from '../api/client'
 import type { SdrfDocument } from '../types'
@@ -26,9 +26,18 @@ beforeEach(() => {
 afterEach(() => { cleanup()
   vi.restoreAllMocks()
   vi.resetAllMocks() })
+function show() {
+  const router = createMemoryRouter([
+    { path: '/projects', element: <p>All projects</p> },
+    { path: '/projects/:projectId/metadata', element: <ProjectMetadata /> }
+  ], { initialEntries: ['/projects', '/projects/p/metadata'] })
+  render(<RouterProvider router={router} />)
+  return router
+}
 async function setup() {
-  render(<MemoryRouter initialEntries={['/projects/p/metadata']}><Routes><Route path="/projects/:projectId/metadata" element={<ProjectMetadata />} /></Routes></MemoryRouter>)
+  const router = show()
   await screen.findByLabelText('Row 1, source name, column 1')
+  return router
 }
 
 it('saves the complete mapped document before validating edits in the focused editor', async () => {
@@ -72,6 +81,33 @@ it('saves project details without losing table edits or text typed during the sa
   expect(api.saveProjectSdrf).not.toHaveBeenCalled()
 })
 
+it('keeps commas inside a keyword', async () => {
+  await setup()
+  vi.mocked(api.updateProject).mockReturnValue(new Promise(() => undefined))
+  fireEvent.change(screen.getByLabelText('Keywords, one per line'), { target: { value: 'liver, human\nplasma' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Save details' }))
+  expect(api.updateProject).toHaveBeenCalledWith('p', expect.objectContaining({ metadata: expect.objectContaining({ keywords: ['liver, human', 'plasma'] }) }))
+})
+
+it.each(['Row 1, source name, column 1', 'Project name'])('asks before going back with unsaved edits in %s', async label => {
+  const router = await setup()
+  fireEvent.change(screen.getByLabelText(label), { target: { value: 'edited' } })
+  await act(() => router.navigate(-1))
+  expect(screen.getByRole('dialog', { name: 'Leave without saving?' })).toBeInTheDocument()
+  fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+  await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+  expect(screen.getByLabelText(label)).toHaveValue('edited')
+  await act(() => router.navigate(-1))
+  fireEvent.click(screen.getByRole('button', { name: 'Leave page' }))
+  expect(await screen.findByText('All projects')).toBeInTheDocument()
+})
+
+it('leaves without asking when nothing changed', async () => {
+  const router = await setup()
+  await act(() => router.navigate(-1))
+  expect(screen.getByText('All projects')).toBeInTheDocument()
+})
+
 it('asks before replacing an existing sample table', async () => {
   await setup()
   vi.mocked(api.importProjectSdrf).mockRejectedValueOnce(new Error('Not a table')).mockResolvedValueOnce({ ...document, rows: [{ position: 0, values: ['new', 'mouse', 'new.raw'] }] })
@@ -90,7 +126,7 @@ it('asks before replacing an existing sample table', async () => {
 it('generates the first table without asking', async () => {
   vi.mocked(api.projectSdrf).mockRejectedValue(new ApiError(404, 'Not found'))
   vi.mocked(api.generateProjectSdrf).mockResolvedValue(document)
-  render(<MemoryRouter initialEntries={['/projects/p/metadata']}><Routes><Route path="/projects/:projectId/metadata" element={<ProjectMetadata />} /></Routes></MemoryRouter>)
+  show()
   expect(await screen.findByText('No sample table yet')).toBeInTheDocument()
   expect(screen.queryByRole('button', { name: 'Validate' })).not.toBeInTheDocument()
   fireEvent.click(screen.getByRole('button', { name: 'Generate from runs' }))
@@ -100,7 +136,7 @@ it('generates the first table without asking', async () => {
 
 it('does not offer to create a table when the existing one could not be loaded', async () => {
   vi.mocked(api.projectSdrf).mockRejectedValueOnce(new ApiError(500, 'Database busy'))
-  render(<MemoryRouter initialEntries={['/projects/p/metadata']}><Routes><Route path="/projects/:projectId/metadata" element={<ProjectMetadata />} /></Routes></MemoryRouter>)
+  show()
   expect(await screen.findByText(/Database busy/)).toBeInTheDocument()
   expect(screen.queryByRole('button', { name: 'Generate from runs' })).not.toBeInTheDocument()
   fireEvent.click(screen.getByRole('button', { name: 'Retry' }))

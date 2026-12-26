@@ -9,7 +9,7 @@ from collections.abc import Sequence
 import sqlalchemy as sa
 from alembic import op
 
-from spectarr.spectrum_index import COLUMNS, INTEGERS, TEXT, SpectrumIndex, encode
+from spectarr.spectrum_index import COLUMNS, INTEGERS, TEXT, encode
 
 revision: str = "0018"
 down_revision: str | None = "0017"
@@ -21,42 +21,20 @@ NEW_TABLE = "spectrum_index_blocks"
 
 
 def convert(connection) -> None:
-    catalogs = connection.execute(
-        sa.text(
-            "SELECT c.id, c.artifact_id, a.parent_artifact_id FROM spectrum_catalogs c "
-            "JOIN artifacts a ON a.id = c.artifact_id WHERE c.status = 'ready' "
-            "ORDER BY c.created_at"
-        )
-    ).all()
-    catalog_of = {artifact_id: catalog_id for catalog_id, artifact_id, _ in catalogs}
-    children: dict[str, list[str]] = {}
-    sources = []
-    for catalog_id, artifact_id, parent_id in catalogs:
-        if parent_id in catalog_of:
-            children.setdefault(catalog_of[parent_id], []).append(catalog_id)
-        else:
-            sources.append(catalog_id)
-
-    pending: list[tuple[str, SpectrumIndex | None]] = [(catalog_id, None) for catalog_id in sources]
-    while pending:
-        catalog_id, parent = pending.pop()
+    for catalog_id in connection.scalars(sa.text("SELECT id FROM spectrum_catalogs WHERE status = 'ready'")).all():
         rows = connection.execute(
             sa.text(f"SELECT {', '.join(COLUMNS)} FROM {OLD_TABLE} WHERE catalog_id = :id ORDER BY ordinal"),
             {"id": catalog_id},
         ).all()
         data = encode({name: list(values) for name, values in zip(COLUMNS, zip(*rows))} if rows else {"ordinal": []})
-        index = SpectrumIndex(data)
-        # A converted copy that lists the same scans uses the index of its source file.
-        if parent is None or not parent.lists_same_scans(index):
-            connection.execute(
-                sa.text(f"INSERT INTO {NEW_TABLE} VALUES (:id, 0, :last, :data)"),
-                {"id": catalog_id, "last": max(len(rows) - 1, 0), "data": data},
-            )
+        connection.execute(
+            sa.text(f"INSERT INTO {NEW_TABLE} VALUES (:id, 0, :last, :data)"),
+            {"id": catalog_id, "last": max(len(rows) - 1, 0), "data": data},
+        )
         connection.execute(
             sa.text("UPDATE spectrum_catalogs SET spectrum_count = :count WHERE id = :id"),
             {"id": catalog_id, "count": len(rows)},
         )
-        pending.extend((child, index) for child in children.get(catalog_id, []))
 
 
 def upgrade() -> None:

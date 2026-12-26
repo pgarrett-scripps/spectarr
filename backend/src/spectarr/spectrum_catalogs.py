@@ -26,21 +26,10 @@ def ready_catalog(session: Session, artifact_id: str) -> SpectrumCatalog | None:
 
 
 def load_index(session: Session, catalog: SpectrumCatalog) -> SpectrumIndex | None:
-    """Return the index of a ready catalog, or the index of its parent file when both list the same scans."""
-    own = indexes.get(
+    return indexes.get(
         catalog.id,
         lambda: session.scalar(select(SpectrumIndexBlock.data).where(SpectrumIndexBlock.catalog_id == catalog.id)),
     )
-    if own is not None:
-        return own
-    shared = parent_index(session, catalog.artifact_id)
-    return shared if shared is not None and shared.count == catalog.spectrum_count else None
-
-
-def parent_index(session: Session, artifact_id: str) -> SpectrumIndex | None:
-    parent_id = session.scalar(select(Artifact.parent_artifact_id).where(Artifact.id == artifact_id))
-    parent = ready_catalog(session, parent_id) if parent_id else None
-    return load_index(session, parent) if parent else None
 
 
 def add_entries(session: Session, catalog_id: str, entries: Iterable[dict]) -> None:
@@ -72,33 +61,10 @@ def merged_index(session: Session, catalog_id: str) -> bytes:
 
 
 def store_index(session: Session, catalog: SpectrumCatalog, data: bytes) -> None:
-    """Replace the building blocks with one block, or with none when the parent file lists the same scans."""
-    index = SpectrumIndex(data)
-    shared = parent_index(session, catalog.artifact_id)
+    """Replace the building blocks with one block."""
     drop_blocks(session, catalog.id)
-    if shared is None or not shared.lists_same_scans(index):
-        session.add(
-            SpectrumIndexBlock(catalog_id=catalog.id, first_ordinal=0, last_ordinal=max(index.count - 1, 0), data=data)
-        )
-
-
-def drop_copies(session: Session, catalog: SpectrumCatalog) -> None:
-    """Remove the indexes of converted files that list the same scans as this source file."""
-    index = load_index(session, catalog)
-    copies = session.scalars(
-        select(SpectrumCatalog)
-        .join(Artifact, Artifact.id == SpectrumCatalog.artifact_id)
-        .where(
-            Artifact.parent_artifact_id == catalog.artifact_id,
-            SpectrumCatalog.status == "ready",
-            SpectrumCatalog.blocks.any(),
-        )
-    ).all()
-    for copy in copies:
-        copied = load_index(session, copy)
-        if index is not None and copied is not None and index.lists_same_scans(copied):
-            drop_blocks(session, copy.id)
-            session.commit()
+    last = max(SpectrumIndex(data).count - 1, 0)
+    session.add(SpectrumIndexBlock(catalog_id=catalog.id, first_ordinal=0, last_ordinal=last, data=data))
 
 
 def drop_blocks(session: Session, catalog_id: str) -> None:
@@ -122,7 +88,7 @@ def delete_unused_catalogs(session: Session, artifact_id: str) -> None:
 
 
 def queue_missing_indexes(session: Session) -> int:
-    """Rebuild the indexes that a backup left out."""
+    """Rebuild the indexes that a backup or migration 0019 marked as missing."""
     queued = 0
     missing = session.execute(
         select(SpectrumCatalog.id, SpectrumCatalog.artifact_id)

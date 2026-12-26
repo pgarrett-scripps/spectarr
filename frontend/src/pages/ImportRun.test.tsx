@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
+import { createMemoryRouter, Link, MemoryRouter, Route, RouterProvider, Routes, useLocation } from 'react-router-dom'
 import { api } from '../api/client'
 import { ImportRun } from './ImportRun'
 
@@ -54,12 +54,14 @@ function Address() {
 }
 
 function renderImport() {
-  render(<MemoryRouter initialEntries={['/runs/import']}>
-    <Address />
-    <Routes><Route path="/runs/import" element={<ImportRun />} /></Routes>
-  </MemoryRouter>)
+  const router = createMemoryRouter([
+    { path: '/runs', element: <p>All runs</p> },
+    { path: '/runs/import', element: <><Address /><Link to="/runs">Runs</Link><ImportRun /></> }
+  ], { initialEntries: ['/runs', '/runs/import'] })
+  render(<RouterProvider router={router} />)
   fireEvent.change(screen.getByLabelText('Project'), { target: { value: 'Proteomics' } })
   fireEvent.change(screen.getByLabelText('Experiment'), { target: { value: 'Cohort' } })
+  return router
 }
 
 function addFiles(...names: string[]) {
@@ -115,6 +117,42 @@ describe('batch import', () => {
     expect(api.importRun).toHaveBeenCalledTimes(3)
     expect(api.importRun).toHaveBeenLastCalledWith(expect.objectContaining({ runName: 'one', idempotencyKey: originalKey }))
     expect(api.prepareImport).toHaveBeenCalledTimes(1)
+  })
+
+  it('asks before leaving a running import and carries on when cancelled', async () => {
+    let finishFirst: () => void = () => {}
+    vi.mocked(api.importRun).mockImplementationOnce(() => new Promise(resolve => { finishFirst = () => resolve({ id: 'one', projectId: 'project-1' }) }))
+    const router = renderImport()
+    addFiles('one.mgf', 'two.mgf')
+    fireEvent.click(screen.getByRole('button', { name: 'Import 2 runs' }))
+    await waitFor(() => expect(api.importRun).toHaveBeenCalledTimes(1))
+    const unload = new Event('beforeunload', { cancelable: true })
+    window.dispatchEvent(unload)
+    expect(unload.defaultPrevented).toBe(true)
+
+    fireEvent.click(screen.getByRole('link', { name: 'Runs' }))
+    expect(await screen.findByRole('dialog', { name: 'Leave and stop importing?' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    await act(() => router.navigate(-1))
+    expect(screen.getByRole('dialog', { name: 'Leave and stop importing?' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    await act(async () => finishFirst())
+    expect(await screen.findByText('2 of 2 imported')).toBeInTheDocument()
+    expect(api.importRun).toHaveBeenCalledTimes(2)
+    await act(() => router.navigate(-1))
+    expect(screen.getByText('All runs')).toBeInTheDocument()
+  })
+
+  it('leaves a running import once confirmed', async () => {
+    vi.mocked(api.importRun).mockImplementationOnce(() => new Promise(() => undefined))
+    const router = renderImport()
+    addFiles('one.mgf')
+    fireEvent.click(screen.getByRole('button', { name: 'Import 1 run' }))
+    await waitFor(() => expect(api.importRun).toHaveBeenCalledTimes(1))
+    await act(() => router.navigate(-1))
+    fireEvent.click(screen.getByRole('button', { name: 'Leave page' }))
+    expect(await screen.findByText('All runs')).toBeInTheDocument()
   })
 
   it('queues multiple server paths and removes unwanted items before import', async () => {

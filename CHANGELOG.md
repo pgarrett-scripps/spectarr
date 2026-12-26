@@ -2,6 +2,26 @@
 
 All notable changes to Spectarr will be documented in this file. Releases follow Semantic Versioning.
 
+## 0.6.2 - 2026-12-26
+
+- Open the first spectrum of an MGF file in well under a second instead of about ten. The reader unpacks only as far as the selected scan.
+- Open gzip-compressed mzML files without an index two to three times faster the first time.
+- Show MS3 and higher scans in the viewer.
+- Show a converted file's own peak counts and m/z ranges in its scan list again.
+- Correct extracted metadata: MS2 retention times, charges and scan identities, MGF charges and scan numbers, and mzML activation types, shared parameters and times given in minutes.
+- Fix the scan list: it no longer jumps when more scans load, mixes in scans from the previous filter, or shows the indexing state of another file.
+- Ask before leaving a running import or unsaved project details.
+- Show file and job lists that take longer to load than the refresh interval.
+- Fail a job whose worker disappeared during its last attempt, so it can be retried.
+- Refuse to demote or disable the last active administrator. Lowering a user's role revokes API tokens that exceed the new role.
+- Match SDRF samples within the run's own experiment, and accept repeated modification parameters.
+- Shorten long file and project names so they fit the file system.
+- Restart an upload from the beginning after its checksum did not match. The API answers 410 for such a session.
+- Mark a webhook delivery as failed when its address is invalid, and retry deliveries whose worker stopped.
+- Keep the conversion worker running through server errors and dropped connections.
+- Return all projects, experiments and processing batches from the MCP list tools, not only the first page.
+- Upgrade note: every mzML file is indexed again in the background, one at a time. The scan list of a file is unavailable until its turn. A library with 312 mzML files (102 GB) takes about 7 hours.
+
 ## 0.6.1 - 2026-12-25
 
 - Store each file's scan list as one compressed block instead of one database row per scan.

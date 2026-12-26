@@ -55,8 +55,6 @@ RANGES = {
     "total_ion_current": "total_ion_current",
     "base_peak_mz": "base_peak_mz",
 }
-# Two indexes with equal values here list the same scans, so either can locate a scan in the other's file.
-IDENTITY = ("ordinal", "ms_level_index", "native_id", "scan_number", "ms_level")
 TIME_DECIMALS = 4  # 0.1 ms
 WINDOW_DECIMALS = 4
 WIDTHS = (("B", 1), ("H", 2), ("I", 4), ("Q", 8))
@@ -242,9 +240,6 @@ class SpectrumIndex:
         if 0 <= ordinal < self.count and ordinals[ordinal] == ordinal:
             return self.row(ordinal)
         return self.row(ordinals.index(ordinal)) if ordinal in ordinals else None
-
-    def lists_same_scans(self, other: SpectrumIndex) -> bool:
-        return self.count == other.count and all(self.column(name) == other.column(name) for name in IDENTITY)
 
     def _slice(self, at: list[int]) -> bytes:
         return self._body[at[0] : at[0] + at[1]]

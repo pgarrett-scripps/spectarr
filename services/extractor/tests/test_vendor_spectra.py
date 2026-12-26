@@ -113,6 +113,12 @@ class VendorSpectrumTests(VendorTestCase):
         self.assertEqual(precursor['intensity'], 0.0)
         self.assertEqual(result['metadata']['isolation_mz_range'], [499.2, 501.2])
 
+    def test_levels_above_two_are_readable(self):
+        self.run_ = FakeRun([spectrum(0, 2, 'scan=1'), spectrum(1, 3, 'scan=2')])
+        result = self.source.read('sample.raw', ms_level=3, native_id='scan=2')
+        self.assertEqual(result['metadata']['ms_level'], 3)
+        self.assertEqual(self.source.browse('sample.raw', ms_level=3)['total'], 1)
+
     def test_one_open_run_serves_later_requests(self):
         self.source.read('sample.d', ms_level=1, index=0)
         self.source.read('sample.d', ms_level=2, index=0)

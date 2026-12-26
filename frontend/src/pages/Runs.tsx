@@ -58,8 +58,8 @@ function RunList({ projectId, inbox }: { projectId: string, inbox: boolean }) {
   const shown = useRef<RunPage | null>(null)
   if (resource.data) shown.current = resource.data
   const page = resource.data ?? shown.current
-  const refresh = useRef(resource.refresh)
-  refresh.current = resource.refresh
+  const poll = useRef(resource.poll)
+  poll.current = resource.poll
 
   const setParameter = useRef<(name: string, value: string) => void>(() => undefined)
   setParameter.current = (name, value) => {
@@ -89,7 +89,7 @@ function RunList({ projectId, inbox }: { projectId: string, inbox: boolean }) {
   const processing = runs.some(run => run.status === 'processing')
   useEffect(() => {
     const timer = window.setInterval(() => {
-      if (!document.hidden) refresh.current()
+      if (!document.hidden) poll.current()
     }, processing ? 5000 : 30000)
     return () => window.clearInterval(timer)
   }, [processing])

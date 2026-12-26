@@ -43,12 +43,16 @@ class Ms2Provider:
                             builder.add(self._observation(current))
                         current = self._new_spectrum(parts)
                     elif record == "I" and current is not None and len(parts) >= 3:
-                        current[parts[1]] = " ".join(parts[2:])
+                        # Upper case also keeps these apart from the values counted below.
+                        current[parts[1].upper()] = line.split(None, 2)[2]
                     elif record == "Z" and current is not None and len(parts) >= 2:
+                        # Several Z lines are candidate charges. The viewer uses the first too.
                         try:
-                            current["charge"] = int(parts[1])
+                            current.setdefault("charge", int(parts[1]))
                         except ValueError:
                             malformed += 1
+                    elif record == "D":
+                        continue
                     elif current is not None and len(parts) >= 2:
                         try:
                             mz_value = float(parts[0])
@@ -91,12 +95,15 @@ class Ms2Provider:
 
     @staticmethod
     def _observation(values: dict[str, object]) -> SpectrumObservation:
-        rt = _float(values.get("RetTime") or values.get("RTime") or values.get("RetentionTime"))
+        minutes = _float(values.get("RETTIME") or values.get("RTIME") or values.get("RETENTIONTIME"))
+        native_id = values.get("NATIVEID")
+        if native_id is None and values.get("scan_number") is not None:
+            native_id = f"scan={values['scan_number']}"
         return SpectrumObservation(
-            native_id=f"scan={values['scan_number']}" if values.get("scan_number") is not None else None,
+            native_id=str(native_id) if native_id is not None else None,
             scan_number=int(values["scan_number"]) if values.get("scan_number") is not None else None,
             ms_level=2,
-            retention_time_seconds=rt,
+            retention_time_seconds=minutes * 60.0 if minutes is not None else None,
             representation="centroid",
             peak_count=int(values["peak_count"]),
             mz_min=_float(values.get("mz_min")),

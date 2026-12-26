@@ -1,12 +1,24 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import stat
+from concurrent.futures import ThreadPoolExecutor
 from io import BytesIO
 from pathlib import Path
 
 import pytest
-from spectarr.library import filename_with_artifact_id, original_extension, original_stem, render_template, safe_component
+from spectarr.config import get_settings
+from spectarr.database import SessionLocal
+from spectarr.library import (
+    LibraryMaterializer,
+    filename_with_artifact_id,
+    original_extension,
+    original_stem,
+    render_template,
+    safe_component,
+)
+from spectarr.models import Project
 from spectarr.storage import LocalArtifactStorage
 
 
@@ -125,3 +137,54 @@ def test_compressed_format_survives_library_renaming_and_collision(extension):
     assert original_extension(filename) == extension
     assert original_stem(filename) == "acquisition"
     assert filename_with_artifact_id(filename, "12345678-90ab") == "acquisition__12345678" + extension
+
+
+def test_concurrent_write_checks_do_not_collide(tmp_path: Path) -> None:
+    storage = LocalArtifactStorage(tmp_path)
+    # A probe left behind by a process that stopped must not fail later checks.
+    (storage.staging / f"health-{os.getpid()}").touch()
+    with ThreadPoolExecutor(8) as pool:
+        list(pool.map(lambda _: storage.check_writable(), range(200)))
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("stem", ["x" * 250, "é" * 200, "質" * 100], ids=["ascii", "two-byte", "three-byte"])
+async def test_long_filenames_keep_their_extension_and_fit_the_filesystem(client, hierarchy, stem) -> None:
+    # The library names files after their run.
+    run = (await client.post(
+        "/api/v1/runs", json={"experiment_id": hierarchy["experiment_id"], "name": stem}
+    )).json()
+    storage = LocalArtifactStorage(get_settings().storage_root)
+    paths = []
+    for content in (b"first", b"second"):
+        response = await client.post(
+            f"/api/v1/runs/{run['id']}/artifacts/upload",
+            files={"file": ("source.raw", content)},
+        )
+        assert response.status_code == 201, response.text
+        path = storage.resolve_library(response.json()["library_path"])
+        assert path.read_bytes() == content
+        assert path.suffix == ".raw" and len(path.name.encode()) <= 255
+        paths.append(path)
+    assert paths[0] != paths[1]
+
+
+@pytest.mark.anyio
+async def test_long_non_latin_project_names_get_separate_library_folders(client) -> None:
+    folders = set()
+    for ending in ("一", "二"):
+        response = await client.post("/api/v1/projects", json={"name": "質" * 200 + ending})
+        assert response.status_code == 201, response.text
+        with SessionLocal() as session:
+            project = session.get(Project, response.json()["id"])
+            folder = LibraryMaterializer(LocalArtifactStorage(get_settings().storage_root)).project_directory(project)
+        assert len(folder.name.encode()) <= 255
+        folders.add(folder)
+    assert len(folders) == 2
+
+
+def test_names_that_fit_are_not_shortened() -> None:
+    # 244 bytes plus the 10-byte ID still fits in 255 bytes.
+    filename = "é" * 120 + ".raw"
+    assert filename_with_artifact_id(filename, "12345678-90ab") == "é" * 120 + "__12345678.raw"
+    assert safe_component("é" * 120) == "é" * 120

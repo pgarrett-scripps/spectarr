@@ -20,6 +20,8 @@ from .run_summary import run_metadata, select_run_extraction, summary_basis
 
 LIBRARY_SCHEMA = "spectarr.library/v2"
 INVALID_FILENAME = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+# Most filesystems limit one name to 255 bytes, not characters.
+MAX_NAME_BYTES = 255
 TOKEN = re.compile(r"\{([a-z_]+)(?::(\d+))?\}")
 WINDOWS_RESERVED = {
     "aux",
@@ -68,7 +70,7 @@ def short_id(value: str) -> str:
     return value.replace("-", "")[:8]
 
 
-def safe_component(value: str, *, slug: bool = False, maximum: int = 240) -> str:
+def safe_component(value: str, *, slug: bool = False, maximum: int | None = 240) -> str:
     normalized = unicodedata.normalize("NFKC", value).strip()
     normalized = INVALID_FILENAME.sub("_", normalized)
     normalized = re.sub(r"\s+", "-" if slug else " ", normalized)
@@ -95,10 +97,24 @@ def original_stem(filename: str) -> str:
     return filename[: -len(extension)] if extension else filename
 
 
-def filename_with_artifact_id(filename: str, artifact_id: str) -> str:
+def shorten(value: str, ending: str) -> str:
+    """Cut value at a character boundary so value plus ending is at most 240 bytes."""
+    available = 240 - len(ending.encode())
+    return value.encode()[:available].decode(errors="ignore").rstrip(" .") + ending
+
+
+def split_filename(filename: str) -> tuple[str, str]:
     extension = original_extension(filename)
-    stem = filename[: -len(extension)] if extension else filename
-    return f"{stem}__{short_id(artifact_id)}{extension}"
+    if not extension or len(extension.encode()) > 32:
+        return filename, ""
+    return filename[: -len(extension)], extension
+
+
+def filename_with_artifact_id(filename: str, artifact_id: str) -> str:
+    stem, extension = split_filename(filename)
+    ending = f"__{short_id(artifact_id)}{extension}"
+    renamed = stem + ending
+    return renamed if len(renamed.encode()) <= MAX_NAME_BYTES else shorten(stem, ending)
 
 
 def render_template(template: str, values: dict[str, str]) -> str:
@@ -127,7 +143,10 @@ class LibraryMaterializer:
                 "project_id": project.id.replace("-", ""),
             },
         )
-        return Path(safe_component(rendered, slug=True))
+        component = safe_component(rendered, slug=True)
+        if len(component.encode()) > MAX_NAME_BYTES:
+            component = shorten(component, f"__{short_id(project.id)}")
+        return Path(component)
 
     def format_directory(self, artifact: Artifact) -> str:
         normalized_format = str(artifact.format).casefold()
@@ -166,7 +185,10 @@ class LibraryMaterializer:
             "role": enum_value(artifact.role),
             "recipe_name": artifact.recipe.name if artifact.recipe else "source",
         }
-        return safe_component(render_template(self.storage.filename_template, values))
+        filename = safe_component(render_template(self.storage.filename_template, values), maximum=None)
+        if len(filename) <= 240 and len(filename.encode()) <= MAX_NAME_BYTES:
+            return filename
+        return shorten(*split_filename(filename))
 
     def run_manifest_key(self, run: Run) -> str:
         project_directory = self.project_directory(run.experiment.project)

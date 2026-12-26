@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { MemoryRouter } from 'react-router-dom'
 import { ExternalInventory } from './ExternalFiles'
@@ -98,6 +98,28 @@ it('searches after typing pauses and keeps the search field in place', async () 
   expect(externalApi.search).toHaveBeenLastCalledWith('project', 'missing', '')
   expect(screen.getByLabelText('Search files')).toBe(search)
   expect(search).toHaveFocus()
+})
+
+it('shows a file list that takes longer than the refresh interval, and lets a search replace it', async () => {
+  vi.useFakeTimers()
+  try {
+    vi.mocked(externalApi.search).mockImplementation((_project, search) => new Promise(resolve => {
+      setTimeout(() => resolve({ items: [{ ...entry, name: search || 'sample.mgf' }], total: 1, next_cursor: null }), 7000)
+    }))
+    show()
+    await act(() => vi.advanceTimersByTimeAsync(7500))
+    expect(screen.getByRole('button', { name: 'sample.mgf' })).toBeInTheDocument()
+    expect(externalApi.search).toHaveBeenCalledTimes(1)
+    await act(() => vi.advanceTimersByTimeAsync(3000))
+    expect(externalApi.search).toHaveBeenCalledTimes(2)
+    fireEvent.change(screen.getByLabelText('Search files'), { target: { value: 'liver.mgf' } })
+    await act(() => vi.advanceTimersByTimeAsync(1000))
+    expect(externalApi.search).toHaveBeenLastCalledWith('project', 'liver.mgf', '')
+    await act(() => vi.advanceTimersByTimeAsync(7000))
+    expect(screen.getByRole('button', { name: 'liver.mgf' })).toBeInTheDocument()
+  } finally {
+    vi.useRealTimers()
+  }
 })
 
 it('adds a folder and keeps the form when the server refuses it', async () => {

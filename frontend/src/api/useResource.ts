@@ -6,6 +6,8 @@ export interface ResourceState<T> {
   loading: boolean
   error: string | null
   refresh: () => void
+  /** Refresh on a timer: does nothing while a request is running, so slow responses still arrive. */
+  poll: () => void
 }
 
 export function useResource<T>(load: () => Promise<T>, initial: T, reloadKey?: unknown, cacheKey?: string): ResourceState<T> {
@@ -13,6 +15,7 @@ export function useResource<T>(load: () => Promise<T>, initial: T, reloadKey?: u
   const initialRef = useRef(initial)
   const reloadKeyRef = useRef(reloadKey)
   const cacheKeyRef = useRef(cacheKey)
+  const running = useRef(false)
   loadRef.current = load
   initialRef.current = initial
   const [data, setData] = useState(() => {
@@ -34,6 +37,7 @@ export function useResource<T>(load: () => Promise<T>, initial: T, reloadKey?: u
       setError(null)
     }
     setLoading(true)
+    running.current = true
 
     loadRef.current()
       .then(value => {
@@ -51,7 +55,9 @@ export function useResource<T>(load: () => Promise<T>, initial: T, reloadKey?: u
         setError(reason instanceof Error ? reason.message : 'The API is unavailable')
       })
       .finally(() => {
-        if (!cancelled) setLoading(false)
+        if (cancelled) return
+        running.current = false
+        setLoading(false)
       })
 
     return () => {
@@ -59,5 +65,6 @@ export function useResource<T>(load: () => Promise<T>, initial: T, reloadKey?: u
     }
   }, [attempt, reloadKey, cacheKey])
 
-  return { data, loading, error, refresh: () => setAttempt(value => value + 1) }
+  const refresh = () => setAttempt(value => value + 1)
+  return { data, loading, error, refresh, poll: () => { if (!running.current) refresh() } }
 }

@@ -5,6 +5,7 @@ import { ApiError, api } from '../api/client'
 import { useAuth } from '../auth/AuthContext'
 import { formatBytes } from '../components/Data'
 import { ConfirmDialog } from '../components/Dialog'
+import { LeaveGuard } from '../components/LeaveGuard'
 import { ApiErrorBanner, LoadingState, Panel } from '../components/Page'
 import { ProjectHeader } from '../components/ProjectHeader'
 import { SdrfEditor, type SdrfCell } from '../components/SdrfEditor'
@@ -14,7 +15,7 @@ import type { Project, SdrfDocument, SdrfTemplate, SdrfValidationReport, Submiss
 const MESSAGE_LIMIT = 50
 const lines = (value: unknown): string => Array.isArray(value) ? value.join('\n') : ''
 const text = (value: unknown): string => typeof value === 'string' ? value : ''
-const list = (value: string): string[] => value.split(/\r?\n|,/).map(item => item.trim()).filter(Boolean)
+const list = (value: string): string[] => value.split(/\r?\n/).map(item => item.trim()).filter(Boolean)
 const reason = (cause: unknown) => cause instanceof Error ? cause.message : 'Something went wrong'
 const plural = (count: number, word: string) => `${count.toLocaleString()} ${word}${count === 1 ? '' : 's'}`
 
@@ -82,15 +83,8 @@ function ProjectMetadataEditor({ projectId }: { projectId: string }) {
     void loadPreview()
   }, [load, loadPreview])
 
-  const dirty = detailsDirty || tableDirty
-  useEffect(() => {
-    if (!dirty) return
-    const warn = (event: BeforeUnloadEvent) => event.preventDefault()
-    window.addEventListener('beforeunload', warn)
-    return () => window.removeEventListener('beforeunload', warn)
-  }, [dirty])
-
   return <>
+    {(detailsDirty || tableDirty) && <LeaveGuard title="Leave without saving?" />}
     <ProjectHeader projectId={projectId} name={project?.name ?? ''} active="metadata" />
     {error && <ApiErrorBanner message={error} onRetry={() => void load()} />}
     {!project && !error && <LoadingState label="Loading metadata" />}

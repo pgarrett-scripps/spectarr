@@ -2,11 +2,18 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from pathlib import Path
 
 from ..models import ExtractionResult, SpectrumObservation, SummaryBuilder
 from .base import ProviderError, normalized_format, open_text_spectrum
+
+
+_CHARGE = re.compile(r"\s*([+-]?)(\d+)([+-]?)")
+_TITLE_SCAN = re.compile(r"\bscans?[=:\s]+(\d+)", re.IGNORECASE)
+# The "file.first.last.charge" titles that many converters write.
+_DTA_SCAN = re.compile(r"\.(\d+)\.\d+\.\d*(?:\.dta)?(?=\s|$)")
 
 
 class MgfProvider:
@@ -92,7 +99,7 @@ class MgfProvider:
         rt = _first_float(values.get("RTINSECONDS"))
         return SpectrumObservation(
             native_id=str(values.get("TITLE")) if values.get("TITLE") is not None else None,
-            scan_number=_scan_number(values.get("SCANS") or values.get("TITLE")),
+            scan_number=_scan_number(values.get("SCANS"), values.get("TITLE")),
             ms_level=2,
             retention_time_seconds=rt,
             representation="centroid",
@@ -121,19 +128,16 @@ def _optional_float(value: object) -> float | None:
 
 
 def _charge(value: object) -> int | None:
-    if value is None:
+    match = _CHARGE.match(str(value or ""))
+    if match is None:
         return None
-    token = str(value).replace("and", " ").replace(",", " ").split()[0].rstrip("+-")
-    try:
-        return int(token)
-    except ValueError:
-        return None
+    return -int(match[2]) if "-" in (match[1], match[3]) else int(match[2])
 
 
-def _scan_number(value: object) -> int | None:
-    if value is None:
-        return None
-    import re
-
-    match = re.search(r"(?:scan(?:s)?[=:\s]+)?(\d+)", str(value), re.IGNORECASE)
-    return int(match.group(1)) if match else None
+def _scan_number(scans: object, title: object) -> int | None:
+    match = re.search(r"\d+", str(scans or ""))
+    if match:
+        return int(match[0])
+    text = str(title or "").strip()
+    match = _TITLE_SCAN.search(text) or _DTA_SCAN.search(text) or re.fullmatch(r"(\d+)", text)
+    return int(match[1]) if match else None
