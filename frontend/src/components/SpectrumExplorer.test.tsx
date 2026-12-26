@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ApiError } from '../api/client'
 import { SpectrumExplorer } from './SpectrumExplorer'
@@ -81,9 +81,35 @@ function setup(props: Partial<Props> = {}) {
   return { loadSpectrum, loadQuery }
 }
 
+/** Answers queries over `count` MS2 scans the way the server does, all at one time unless `rt` says otherwise. */
+function scanServer(count: number, rt: (scan: number) => number = () => 60) {
+  const all = Array.from({ length: count }, (_, index) => ({ ...catalog.items[0], id: `scan-${index + 1}`, index, scan_number: index + 1, native_id: `scan=${index + 1}`, rt: rt(index + 1) }))
+  return async (_id: string, query: SpectrumQueryRequest): Promise<SpectrumCatalogPage> => {
+    const { scanNumberMin = 0, scanNumberMax = Infinity, retentionTimeMin = 0, retentionTimeMax = Infinity, limit = 100 } = query
+    const matches = all.filter(item => item.scan_number >= scanNumberMin && item.scan_number <= scanNumberMax && item.rt >= retentionTimeMin && item.rt <= retentionTimeMax)
+    if (query.direction === 'desc') matches.reverse()
+    const start = Number(query.cursor ?? 0)
+    return { ...catalog, items: matches.slice(start, start + limit), total: matches.length, next_cursor: start + limit < matches.length ? String(start + limit) : null }
+  }
+}
+
+function goTo(scan: number) {
+  const field = screen.getByRole('spinbutton', { name: 'Go to scan' })
+  fireEvent.change(field, { target: { value: String(scan) } })
+  fireEvent.submit(field.closest('form')!)
+}
+
 const withPrecursor = (metadata: Partial<SpxtacularSpectrum['metadata']>) => vi.fn().mockResolvedValue({ ...spectrum, metadata: { ...spectrum.metadata, ...metadata } })
 
 describe('SpectrumExplorer', () => {
+  it('offers every MS level in the file, with precursor filters above MS1', async () => {
+    const { loadQuery } = setup({ artifacts: [rawArtifact], spectrumCounts: { 1: 5, 2: 4, 3: 4 } })
+    fireEvent.click(await screen.findByRole('button', { name: 'MS3' }))
+    await waitFor(() => expect(loadQuery).toHaveBeenLastCalledWith('raw-artifact', expect.objectContaining({ msLevels: [3] })))
+    fireEvent.click(screen.getByRole('button', { name: /filter/i }))
+    expect(screen.getByLabelText(/charge/i)).toBeInTheDocument()
+  })
+
   it('keeps plot coordinates and peak inspection aligned when the viewport narrows', () => {
     let resized: ResizeObserverCallback | undefined
     const disconnect = vi.fn()
@@ -212,6 +238,116 @@ describe('SpectrumExplorer', () => {
     fireEvent.change(field, { target: { value: '999' } })
     fireEvent.submit(field.closest('form')!)
     expect(await screen.findByRole('alert')).toHaveTextContent('No scan 999 in this file.')
+  })
+
+  it('goes to the requested scan when many scans share one time', async () => {
+    const { loadSpectrum } = setup({ loadQuery: scanServer(300) })
+    await screen.findByRole('listbox', { name: 'Scans' })
+    goTo(150)
+    await waitFor(() => expect(screen.getByRole('option', { selected: true })).toHaveAccessibleName(/^Scan 150,/))
+    await waitFor(() => expect(loadSpectrum).toHaveBeenLastCalledWith('artifact-1', 'scan-150'))
+    const listed = screen.getAllByRole('option').map(option => Number(option.id.replace('scan-scan-', '')))
+    expect(listed).toEqual(listed.map((_, index) => listed[0] + index))
+    expect(screen.getByText(/300 scans/)).toBeInTheDocument()
+  })
+
+  it('counts scans at the starting time once', async () => {
+    setup({ loadQuery: scanServer(300), chromatogram: [{ time: 0.5, intensity: 1 }, { time: 1, intensity: 9 }] })
+    expect(await screen.findByText(/300 scans/)).toBeInTheDocument()
+  })
+
+  it('keeps the scroll position when more scans load and follows a new selection', async () => {
+    const sizes = {
+      offsetTop: vi.spyOn(HTMLElement.prototype, 'offsetTop', 'get').mockImplementation(function (this: HTMLElement) { return this.parentElement ? [...this.parentElement.children].indexOf(this) * 30 : 0 }),
+      offsetHeight: vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(30),
+      clientHeight: vi.spyOn(Element.prototype, 'clientHeight', 'get').mockReturnValue(300),
+      scrollHeight: vi.spyOn(Element.prototype, 'scrollHeight', 'get').mockImplementation(function (this: Element) { return this.children.length * 30 })
+    }
+    try {
+      setup({ loadQuery: scanServer(300, scan => scan) })
+      const box = await screen.findByRole('listbox', { name: 'Scans' })
+      const loaded = screen.getAllByRole('option').length
+      box.scrollTop = loaded * 30 - 300
+      const position = box.scrollTop
+      fireEvent.scroll(box)
+      await waitFor(() => expect(screen.getAllByRole('option').length).toBeGreaterThan(loaded))
+      expect(box.scrollTop).toBe(position)
+      fireEvent.click(screen.getByRole('button', { name: 'Next scan' }))
+      await waitFor(() => expect(box.scrollTop).toBeLessThan(300))
+    } finally {
+      Object.values(sizes).forEach(size => size.mockRestore())
+    }
+  })
+
+  it('does not add scans of the old list while a filtered list is loading', async () => {
+    const server = scanServer(300, scan => scan)
+    let answer: () => void = () => undefined
+    const loadQuery = vi.fn((id: string, query: SpectrumQueryRequest) => {
+      if (query.peakCountMin !== 4) return server(id, query)
+      if (query.direction === 'desc') return Promise.resolve({ ...catalog, total: 0, items: [] })
+      return new Promise<SpectrumCatalogPage>(resolve => { answer = () => resolve({ ...catalog, total: 1, items: [{ ...catalog.items[0], id: 'filtered' }] }) })
+    })
+    setup({ loadQuery })
+    const box = await screen.findByRole('listbox', { name: 'Scans' })
+    fireEvent.click(screen.getByRole('button', { name: 'Filters' }))
+    fireEvent.change(screen.getByRole('spinbutton', { name: 'Minimum peaks' }), { target: { value: '4' } })
+    await waitFor(() => expect(loadQuery).toHaveBeenLastCalledWith('artifact-1', expect.objectContaining({ peakCountMin: 4 })))
+    const calls = loadQuery.mock.calls.length
+    fireEvent.scroll(box)
+    await act(async () => answer())
+    expect(loadQuery).toHaveBeenCalledTimes(calls)
+    expect(screen.getAllByRole('option').every(option => option.id === 'scan-filtered')).toBe(true)
+  })
+
+  it('applies a filter that was just typed when the MS level changes', async () => {
+    const { loadQuery } = setup({ artifacts: [rawArtifact], preferredMsLevel: 2 })
+    await screen.findByRole('listbox', { name: 'Scans' })
+    fireEvent.click(screen.getByRole('button', { name: 'Filters' }))
+    fireEvent.change(screen.getByRole('spinbutton', { name: 'Minimum peaks' }), { target: { value: '4' } })
+    fireEvent.click(screen.getByRole('button', { name: 'MS1' }))
+    await waitFor(() => expect(loadQuery).toHaveBeenLastCalledWith('raw-artifact', expect.objectContaining({ msLevels: [1], peakCountMin: 4 })))
+  })
+
+  it('ignores a scan lookup that ends after another file was opened', async () => {
+    const other = { ...artifact, id: 'artifact-2', name: 'other.mgf' }
+    let answer: () => void = () => undefined
+    const loadQuery = vi.fn((id: string, query: SpectrumQueryRequest) => query.scanNumberMin === 43 && id === 'artifact-1'
+      ? new Promise<SpectrumCatalogPage>(resolve => { answer = () => resolve({ ...catalog, total: 1, items: [catalog.items[1]] }) })
+      : Promise.resolve({ ...catalog, items: id === 'artifact-1' ? catalog.items : query.direction === 'desc' ? [] : [{ ...catalog.items[0], id: 'other-42' }] }))
+    const { loadSpectrum } = setup({ artifacts: [artifact, other], loadQuery })
+    await screen.findByRole('listbox', { name: 'Scans' })
+    goTo(43)
+    fireEvent.change(screen.getByRole('combobox', { name: 'File' }), { target: { value: 'artifact-2' } })
+    await waitFor(() => expect(loadSpectrum).toHaveBeenLastCalledWith('artifact-2', 'other-42'))
+    const calls = loadQuery.mock.calls.length
+    await act(async () => answer())
+    expect(loadQuery).toHaveBeenCalledTimes(calls)
+    expect(within(screen.getByRole('listbox', { name: 'Scans' })).getByRole('option')).toHaveAttribute('id', 'scan-other-42')
+  })
+
+  it('does not show the indexing of one file on another', async () => {
+    const other = { ...artifact, id: 'artifact-2', name: 'other.mgf' }
+    let answer: (job: Job) => void = () => undefined
+    const buildCatalog = vi.fn(() => new Promise<Job>(resolve => { answer = resolve }))
+    setup({ artifacts: [artifact, other], loadQuery: vi.fn().mockRejectedValue(new ApiError(409, 'Not indexed')), buildCatalog })
+    fireEvent.click(await screen.findByRole('button', { name: 'Index spectra' }))
+    fireEvent.change(screen.getByRole('combobox', { name: 'File' }), { target: { value: 'artifact-2' } })
+    await screen.findByRole('button', { name: 'Index spectra' })
+    await act(async () => answer(queuedCatalogJob))
+    expect(screen.queryByText('Indexing spectra')).not.toBeInTheDocument()
+  })
+
+  it('ignores an indexing check that ends after another file was opened', async () => {
+    const other = { ...artifact, id: 'artifact-2', name: 'other.mgf' }
+    let answer: (job: Job) => void = () => undefined
+    const loadJob = vi.fn(() => new Promise<Job>(resolve => { answer = resolve }))
+    setup({ artifacts: [artifact, other], loadQuery: vi.fn().mockRejectedValue(new ApiError(409, 'Not indexed')), buildCatalog: vi.fn().mockResolvedValue(queuedCatalogJob), loadJob })
+    fireEvent.click(await screen.findByRole('button', { name: 'Index spectra' }))
+    await waitFor(() => expect(loadJob).toHaveBeenCalled(), { timeout: 4500 })
+    fireEvent.change(screen.getByRole('combobox', { name: 'File' }), { target: { value: 'artifact-2' } })
+    await screen.findByRole('button', { name: 'Index spectra' })
+    await act(async () => answer({ ...queuedCatalogJob, status: 'running', progress: 50 }))
+    expect(screen.queryByText(/Indexing spectra/)).not.toBeInTheDocument()
   })
 
   it('starts at the strongest point of the chromatogram', async () => {

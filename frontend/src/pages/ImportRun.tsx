@@ -5,6 +5,7 @@ import { api, type ImportDestination, type ImportProgress } from '../api/client'
 import { useResource } from '../api/useResource'
 import { formatBytes } from '../components/Data'
 import { importKey } from '../components/importKey'
+import { LeaveGuard } from '../components/LeaveGuard'
 import { LoadingState, PageHeader } from '../components/Page'
 import { projectRunsPath } from '../navigation'
 import type { Project } from '../types'
@@ -75,16 +76,6 @@ export function ImportRun() {
   useEffect(() => {
     if (experiments.data[0]) setExperimentName(current => current || experiments.data[0].name)
   }, [experiments.data])
-
-  useEffect(() => {
-    if (!submitting) return
-    const warn = (event: BeforeUnloadEvent) => {
-      event.preventDefault()
-      event.returnValue = ''
-    }
-    window.addEventListener('beforeunload', warn)
-    return () => window.removeEventListener('beforeunload', warn)
-  }, [submitting])
 
   useEffect(() => {
     // A drop that misses the target would otherwise open the file and lose the list.
@@ -212,6 +203,7 @@ export function ImportRun() {
   }
 
   return <>
+    {submitting && <LeaveGuard title="Leave and stop importing?" />}
     {!submitting && <Link className="back-link" to={backPath}><ArrowLeft size={15} /> {project.data?.name ?? 'Projects'}</Link>}
     <PageHeader title="Import runs" />
     <section className="panel import-panel">

@@ -392,8 +392,11 @@ class ApiConversionWorker:
         while not self.shutdown_event.is_set():
             try:
                 handled = self.process_one()
-            except RuntimeError as worker_error:
-                transient = isinstance(worker_error, WorkerApiError) and worker_error.status in {0, 429, 502, 503, 504}
+            except (RuntimeError, OSError, http.client.HTTPException) as worker_error:
+                transient = not isinstance(worker_error, RuntimeError) or (
+                    isinstance(worker_error, WorkerApiError)
+                    and (worker_error.status in {0, 429} or worker_error.status >= 500)
+                )
                 if not transient and "Spectarr API is unavailable" not in str(worker_error):
                     raise
                 consecutive_api_errors += 1

@@ -89,10 +89,26 @@ class SpectarrMcpServerTests(unittest.TestCase):
         server.call_tool("list_experiments", {"project_id": "project-1"})
         server.call_tool("resolve_artifact", {"artifact_id": "artifact-1"})
         self.assertEqual(api.calls, [
-            ("GET", "/api/v1/projects", None),
-            ("GET", "/api/v1/experiments", {"project_id": "project-1"}),
+            ("GET", "/api/v1/projects", {"offset": 0, "limit": 500}),
+            ("GET", "/api/v1/experiments", {"project_id": "project-1", "offset": 0, "limit": 500}),
             ("GET", "/api/v1/artifacts/artifact-1/access", None),
         ])
+
+    def test_lists_return_every_page(self) -> None:
+        records = [{"id": str(number)} for number in range(1001)]
+
+        class PagedApi(FakeApi):
+            def get(self, path: str, query: dict[str, Any] | None = None) -> Any:
+                query = query or {}
+                offset = query.get("offset", 0)
+                return records[offset:offset + query.get("limit", 100)]
+
+        server = SpectarrMcpServer(PagedApi())
+        for name in ("list_projects", "list_experiments", "list_processing_batches"):
+            with self.subTest(name=name):
+                self.assertEqual(server.call_tool(name, {})["structuredContent"], {"items": records})
+        contents = server.read_resource("spectarr://processing/batches")["contents"]
+        self.assertEqual(json.loads(contents[0]["text"]), records)
 
     def test_search_passes_scope_and_pagination(self) -> None:
         api = FakeApi()

@@ -2,27 +2,46 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+import heapq
+import re
+from collections.abc import Generator, Iterator
 from pathlib import Path
 from typing import Any, BinaryIO
 
 from .providers.mgf import MgfProvider
+from .unpacked import CHUNK_BYTES
+
+_BEGIN, _END, _TITLE = b"BEGIN IONS", b"END IONS", b"TITLE="
+_LINE_END = re.compile(rb"[\r\n]")
+_BLANKS = b" \t\v\f"
+_LINE_BREAKS = b"\r\n"
 
 
 class MgfReader:
-    """Index the spectrum blocks of a plain MGF file once, then read them on demand."""
+    """Find spectrum blocks as they are asked for, reading no further into the file than needed.
 
-    def __init__(self, path: Path) -> None:
+    ``chunks`` is the content of ``path`` in order, for a file that is still being unpacked.
+    """
+
+    def __init__(self, path: Path, chunks: Generator[bytes] | None = None) -> None:
         # Kept open, so the file stays readable if the unpack cache drops it.
         self.stream = path.open("rb")
+        self.chunks = chunks if chunks is not None else _file_chunks(path)
         self.ms1: MgfLookup | tuple[()] = ()
-        self.ms2 = MgfLookup(self.stream)
+        self.ms2 = MgfLookup(self.stream, self.chunks)
 
     def __enter__(self) -> MgfReader:
         return self
 
     def __exit__(self, *_args: object) -> None:
+        self.chunks.close()
         self.stream.close()
+
+
+def _file_chunks(path: Path) -> Generator[bytes]:
+    with path.open("rb") as stream:
+        while chunk := stream.read(CHUNK_BYTES):
+            yield chunk
 
 
 class MgfLookup:
@@ -30,51 +49,94 @@ class MgfLookup:
 
     positional = True
 
-    def __init__(self, stream: BinaryIO) -> None:
+    def __init__(self, stream: BinaryIO, chunks: Iterator[bytes]) -> None:
         self.stream = stream
-        self.offsets: list[int] = []
+        self.chunks = chunks
+        self.spans: list[tuple[int, int]] = []
         self.titles: dict[str, int] = {}
-        start: int | None = None
-        title: str | None = None
-        position = 0
-        for raw_line in stream:
-            line_start, position = position, position + len(raw_line)
-            line = raw_line.strip()
-            # Peak lines start with a digit. Skip them without further work.
-            if line[:1] not in {b"B", b"b", b"E", b"e", b"T", b"t"}:
-                continue
-            upper = line.upper()
-            if upper == b"BEGIN IONS":
-                start, title = line_start, None
-            elif upper == b"END IONS":
-                self._add(start, title)
-                start = None
-            elif start is not None and upper.partition(b"=")[0] == b"TITLE":
-                title = line.decode("utf-8", errors="replace").partition("=")[2]
-        self._add(start, title)
+        self._complete = False
+        self._pending = b""
+        self._pending_offset = 0
+        self._start: int | None = None
+        self._title: str | None = None
 
-    def _add(self, start: int | None, title: str | None) -> None:
-        if start is None:
+    def _advance(self) -> bool:
+        """Scan the next chunk. False when the whole file was already scanned."""
+        if self._complete:
+            return False
+        chunk = next(self.chunks, None)
+        if chunk is None:
+            self._complete = True
+            self._scan(self._pending)
+            self._pending_offset += len(self._pending)
+            self._pending = b""
+            self._add(self._pending_offset)
+            return True
+        data = self._pending + chunk
+        # Keep a line that continues in the next chunk.
+        end = max(data.rfind(b"\n"), data.rfind(b"\r")) + 1
+        self._scan(data[:end])
+        self._pending = data[end:]
+        self._pending_offset += end
+        return True
+
+    def _scan(self, data: bytes) -> None:
+        # Nearly all of the file is peaks. Searching for the few lines that matter is much
+        # faster than looking at every line.
+        upper = data.upper()
+        for position, token in heapq.merge(*(_positions(upper, token) for token in (_BEGIN, _END, _TITLE))):
+            line_start = position
+            while line_start and upper[line_start - 1] in _BLANKS:
+                line_start -= 1
+            if line_start and upper[line_start - 1] not in _LINE_BREAKS:
+                continue
+            match = _LINE_END.search(data, position)
+            line_end = match.start() if match else len(data)
+            line = data[position:line_end].rstrip()
+            if token == _TITLE:
+                if self._start is not None:
+                    self._title = line[len(_TITLE) :].decode("utf-8", errors="replace")
+            elif len(line) != len(token):
+                continue
+            elif token == _BEGIN:
+                self._start, self._title = self._pending_offset + line_start, None
+            else:
+                self._add(self._pending_offset + line_end)
+
+    def _add(self, end: int) -> None:
+        if self._start is None:
             return
-        if title is not None:
-            self.titles.setdefault(title, len(self.offsets))
-        self.offsets.append(start)
+        if self._title is not None:
+            self.titles.setdefault(self._title, len(self.spans))
+        self.spans.append((self._start, end))
+        self._start = None
 
     def __getitem__(self, key: int | str) -> Any:
-        return self._read(self.offsets[self.titles[key] if isinstance(key, str) else key])
+        if isinstance(key, str):
+            while key not in self.titles and self._advance():
+                pass
+            key = self.titles[key]
+        while key >= len(self.spans) and self._advance():
+            pass
+        return self._read(*self.spans[key])
 
     def __iter__(self) -> Iterator[Any]:
-        return (self._read(offset) for offset in self.offsets)
+        position = 0
+        while True:
+            while position >= len(self.spans):
+                if not self._advance():
+                    return
+            yield self._read(*self.spans[position])
+            position += 1
 
-    def _read(self, offset: int) -> Any:
+    def _read(self, start: int, end: int) -> Any:
         from spxtacular import MsnSpectrum, Precursor
 
         fields: dict[str, object] = {}
         mz: list[float] = []
         intensity: list[float] = []
-        self.stream.seek(offset)
-        next(self.stream)
-        for raw_line in self.stream:
+        self.stream.seek(start)
+        for raw_line in self.stream.read(end - start).splitlines()[1:]:
             line = raw_line.decode("utf-8", errors="replace").strip()
             if line.upper() == "END IONS":
                 break
@@ -115,3 +177,10 @@ class MgfLookup:
             total_ion_current=summary.tic,
             precursors=precursors,
         )
+
+
+def _positions(data: bytes, token: bytes) -> Iterator[tuple[int, bytes]]:
+    position = data.find(token)
+    while position >= 0:
+        yield position, token
+        position = data.find(token, position + len(token))

@@ -9,6 +9,7 @@ import pytest
 from httpx import AsyncClient
 
 from spectarr.database import SessionLocal
+from spectarr.maintenance import fail_abandoned_jobs
 from spectarr.models import Job
 
 
@@ -639,8 +640,28 @@ async def test_retrying_an_exhausted_job_gives_it_new_attempts(client: AsyncClie
     assert (await client.post(f'/api/v1/jobs/{job_id}/claim')).status_code == 200
     await client.patch(f'/api/v1/jobs/{job_id}', json={'state': 'failed', 'error': 'no'})
     retried = await client.post(f'/api/v1/jobs/{job_id}/retry')
-    assert retried.status_code == 200 and retried.json()['attempts'] == 0
+    assert retried.status_code == 200 and retried.json()['state'] == 'queued'
+    # A worker that still reports on the earlier attempt cannot change the new one.
+    late = await client.patch(f'/api/v1/jobs/{job_id}', json={'state': 'failed', 'error': 'late'})
+    assert late.status_code == 409
     assert (await client.post(f'/api/v1/jobs/{job_id}/claim')).status_code == 200
+
+
+async def test_a_job_whose_worker_vanished_on_its_last_attempt_fails_and_can_be_retried(client: AsyncClient) -> None:
+    last, earlier, alive = [
+        (await client.post('/api/v1/jobs', json={'kind': 'verify', 'max_attempts': attempts})).json()['id']
+        for attempts in (1, 2, 1)
+    ]
+    for job_id in (last, earlier, alive):
+        assert (await client.post(f'/api/v1/jobs/{job_id}/claim')).status_code == 200
+    with SessionLocal() as session:
+        for job_id in (last, earlier):
+            session.get(Job, job_id).lease_expires_at = datetime.now(timezone.utc) - timedelta(minutes=1)
+        session.commit()
+    assert fail_abandoned_jobs() == 1
+    states = [(await client.get(f'/api/v1/jobs/{job_id}')).json()['state'] for job_id in (last, earlier, alive)]
+    assert states == ['failed', 'running', 'running']
+    assert (await client.post(f'/api/v1/jobs/{last}/retry')).status_code == 200
 
 
 async def test_storage_reports_free_space_and_size_per_project(client: AsyncClient, hierarchy) -> None:

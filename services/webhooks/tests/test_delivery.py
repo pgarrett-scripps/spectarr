@@ -55,6 +55,12 @@ def public_resolver(*args, **kwargs):
 
 
 class DeliveryTests(unittest.TestCase):
+    def test_a_url_that_cannot_be_parsed_or_resolved_fails_the_delivery(self):
+        for url in ('https://[bad/x', f'https://{"a" * 70}.example/x'):
+            with self.subTest(url=url):
+                outcome = WebhookSender().send(claim(url), 1)
+                self.assertEqual(outcome.status, 'failed')
+
     def test_malformed_http_response_is_retryable(self):
         with patch('spectarr_webhooks.delivery.open_pinned', side_effect=BadStatusLine('invalid')):
             outcome = WebhookSender(resolver=public_resolver).send(claim(), 1)

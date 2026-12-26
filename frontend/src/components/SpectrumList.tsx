@@ -6,6 +6,7 @@ import type { SpectrumSummary } from '../types'
 export function SpectrumList({ items, total, level, selectedId, onSelect, onStep, onReachStart, onReachEnd }: { items: SpectrumSummary[], total: number, level: number, selectedId?: string, onSelect: (item: SpectrumSummary) => void, onStep: (step: -1 | 1) => void, onReachStart: () => void, onReachEnd: () => void }) {
   const box = useRef<HTMLDivElement>(null)
   const anchor = useRef<{ id?: string, height: number }>({ height: 0 })
+  const shown = useRef<string>(undefined)
   const selectedIndex = items.findIndex(item => item.id === selectedId)
 
   useLayoutEffect(() => {
@@ -19,7 +20,8 @@ export function SpectrumList({ items, total, level, selectedId, onSelect, onStep
   useEffect(() => {
     const element = box.current
     const row = element?.querySelector<HTMLElement>('[aria-selected="true"]')
-    if (!element || !row) return
+    if (!element || !row || shown.current === selectedId) return
+    shown.current = selectedId
     const start = row.offsetTop
     const end = start + row.offsetHeight
     if (start < element.scrollTop || end > element.scrollTop + element.clientHeight) element.scrollTop = start - element.clientHeight / 2

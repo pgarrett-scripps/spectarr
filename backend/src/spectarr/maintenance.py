@@ -6,7 +6,7 @@ from contextlib import ExitStack, contextmanager
 from datetime import datetime, timedelta, timezone
 
 from fastapi import HTTPException, Request
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from .auth import is_read_request
 from .config import get_settings
@@ -91,6 +91,28 @@ def upload_lock(upload_id: str):
             yield
     except BlockingIOError as error:
         raise HTTPException(409, "Upload is busy. Retry shortly", headers={"Retry-After": "1"}) from error
+
+
+def fail_abandoned_jobs() -> int:
+    """Close jobs whose worker disappeared during the last attempt. No worker can claim them again."""
+    if get_settings().restore_mode:
+        return 0
+    now = datetime.now(timezone.utc)
+    with SessionLocal() as session:
+        failed = session.scalars(
+            update(Job)
+            .where(Job.state == JobState.RUNNING, Job.attempts >= Job.max_attempts, Job.lease_expires_at < now)
+            .values(
+                state=JobState.FAILED,
+                error="The worker stopped during the last attempt",
+                finished_at=now,
+                lease_expires_at=None,
+            )
+            .returning(Job.id)
+            .execution_options(synchronize_session=False)
+        ).all()
+        session.commit()
+    return len(failed)
 
 
 def sweep_storage() -> dict[str, int]:
