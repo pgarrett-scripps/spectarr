@@ -166,7 +166,7 @@ def run_rsync(arguments: list[str], *, quiet: bool, sleep: Callable[[float], Non
     if executable is None:
         raise TransferError("rsync is not installed on this computer")
     command = [
-        executable, "-rt", "--partial-dir=.rsync-partial", "--timeout=120",
+        executable, "-rt", "--timeout=120",
         "-e", "ssh -o BatchMode=yes -o ConnectTimeout=20",
         *([] if quiet else ["--info=progress2"]), *arguments,
     ]
@@ -214,7 +214,8 @@ def push_one(client: Client, target: str, experiment: dict, item: Candidate, sna
     if artifact is not None:
         return artifact
     separator = "" if target.endswith((":", "/")) else "/"
-    run_rsync(["--mkpath", "--", str(item.path), f"{target}{separator}{key}/"], quiet=quiet)
+    # Each push has its own folder, so a partial file there cannot mix with another transfer.
+    run_rsync(["--partial", "--mkpath", "--", str(item.path), f"{target}{separator}{key}/"], quiet=quiet)
     artifact = request_import(client, payload, key)
     if artifact is None:
         raise TransferError("The file did not arrive completely. It may have changed while it was sent")
@@ -287,7 +288,7 @@ def get(client: Client, arguments: argparse.Namespace) -> int:
                 raise TransferError("This file is not in the library, or the server has no direct transfer set up")
             # The trailing slash makes rsync write into the folder and never replace it.
             # Library files are read-only. The fetched copy belongs to the user.
-            run_rsync(["--chmod=u+w", "--", source, f"{arguments.output.resolve()}{os.sep}"], quiet=arguments.quiet)
+            run_rsync(["--partial-dir=.rsync-partial", "--chmod=u+w", "--", source, f"{arguments.output.resolve()}{os.sep}"], quiet=arguments.quiet)
             result.update(file=str(arguments.output.resolve() / source.rsplit("/", 1)[-1]), sha256=artifact["sha256"])
         except (ApiError, TransferError, OSError) as error:
             failed += 1

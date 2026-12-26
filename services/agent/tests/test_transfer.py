@@ -75,7 +75,7 @@ class TransferTests(unittest.TestCase):
         self.assertEqual(client.posts[0], client.posts[1])
         self.assertEqual(client.posts[0][1]["path"], f"{key}/my sample.raw")
         self.assertEqual(client.posts[0][1]["expected_bytes"], 5)
-        self.assertEqual(rsync.call_args.args[0], ["--mkpath", "--", str(source), f"ty@storage:{key}/"])
+        self.assertEqual(rsync.call_args.args[0], ["--partial", "--mkpath", "--", str(source), f"ty@storage:{key}/"])
         self.assertEqual(lines[0]["run_id"], "r1")
         self.assertTrue(source.exists())
 
