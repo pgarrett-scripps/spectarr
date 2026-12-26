@@ -438,7 +438,7 @@ TOOLS = [
             "properties": {
                 "path": {"type": "string", "description": "Path relative to the incoming folder"},
                 "experiment_id": {"type": "string"},
-                "run_name": {"type": "string", "maxLength": 255, "description": "Defaults to the file name"},
+                "run_name": {"type": "string", "maxLength": 255, "description": "Defaults to the file name without its extension"},
                 "expected_bytes": {"type": "integer", "minimum": 0},
                 "expected_files": {"type": "integer", "minimum": 1},
                 "confirm": {"type": "boolean"},
