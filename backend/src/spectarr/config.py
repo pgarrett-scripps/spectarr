@@ -27,6 +27,9 @@ class Settings(BaseSettings):
     library_project_template: str = "{project_name}__{project_id:8}"
     library_filename_template: str = "{run_name}__{sample_name}__{run_id:8}{extension}"
     import_roots: list[Path] = []
+    incoming_root: Path | None = None
+    rsync_incoming: str | None = None
+    rsync_library: str | None = None
     max_upload_bytes: int = 100 * 1024 * 1024 * 1024
     remote_imports_enabled: bool = True
     remote_download_concurrency: int = Field(default=2, ge=1, le=8)
@@ -77,7 +80,19 @@ class Settings(BaseSettings):
     def expand_library_root(cls, value: str | Path | None) -> Path | None:
         return Path(value).expanduser() if value else None
 
-    @field_validator("dashboard_root", "backup_root", mode="before")
+    @field_validator("rsync_incoming", "rsync_library", mode="before")
+    @classmethod
+    def validate_rsync_location(cls, value: str | None) -> str | None:
+        value = (value or "").strip()
+        if value and (value.startswith("-") or ":" not in value or any(character.isspace() for character in value)):
+            raise ValueError("rsync locations must look like user@host: or user@host:/folder")
+        return value or None
+
+    @property
+    def incoming_folder(self) -> Path:
+        return self.incoming_root or self.storage_root / "incoming"
+
+    @field_validator("dashboard_root", "backup_root", "incoming_root", mode="before")
     @classmethod
     def expand_dashboard_root(cls, value: str | Path | None) -> Path | None:
         return Path(value).expanduser() if value else None

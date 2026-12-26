@@ -78,14 +78,65 @@ class LocalArtifactStorage:
                 temporary_path.unlink(missing_ok=True)
         return StoredObject(self._relative_key(destination), digest, byte_size)
 
-    def ingest_path(self, source: Path) -> StoredObject:
+    def ingest_path(self, source: Path, *, link: bool = False) -> StoredObject:
+        """Store a copy of the source, or with `link` the same data without a second copy.
+
+        A linked source shares its data with the stored object. The caller must delete the source.
+        """
         source = source.resolve(strict=True)
-        if source.is_file():
-            with source.open("rb") as handle:
-                return self.ingest_stream(handle)
+        if not source.is_file() and not source.is_dir():
+            raise ValueError("Source must be a regular file or directory")
         if source.is_dir():
-            return self._ingest_directory(source)
-        raise ValueError("Source must be a regular file or directory")
+            return self._ingest_directory(source, link=link)
+        if link:
+            return self._ingest_linked_file(source)
+        with source.open("rb") as handle:
+            return self.ingest_stream(handle)
+
+    def _ingest_linked_file(self, source: Path) -> StoredObject:
+        before = source_signature(source)
+        digest, byte_size = hash_file(source)
+        require_unchanged(source, before)
+        destination = self._object_path(digest)
+        if not destination.exists():
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            temporary = self.staging / uuid4().hex
+            try:
+                self._link_read_only(source, temporary)
+                require_unchanged(source, before)
+                os.replace(temporary, destination)
+            finally:
+                temporary.unlink(missing_ok=True)
+        return StoredObject(self._relative_key(destination), digest, byte_size)
+
+    def _link_read_only(self, source: str | Path, destination: str | Path) -> None:
+        self._link_or_copy(Path(source), Path(destination))
+        try:
+            os.chmod(destination, 0o444)
+        except PermissionError:
+            # Another account owns the source, so keep a private copy instead.
+            os.unlink(destination)
+            shutil.copyfile(source, destination)
+            os.chmod(destination, 0o444)
+
+    def remove_incoming(self, source: Path, root: Path, key: str) -> None:
+        """Delete an imported source and the empty folders that held it."""
+        if source.is_dir():
+            self._remove_tree(source)
+        else:
+            source.unlink(missing_ok=True)
+        # Deleting one name of a read-only file on a Windows share makes its other names writable.
+        stored = self.resolve(key)
+        for path in stored.rglob("*") if stored.is_dir() else [stored]:
+            if path.is_file():
+                path.chmod(0o444)
+        parent = source.parent
+        while parent != root and parent.is_relative_to(root):
+            try:
+                parent.rmdir()
+            except OSError:
+                break
+            parent = parent.parent
 
     def resolve(self, key: str) -> Path:
         candidate = (self.root / key).resolve(strict=False)
@@ -176,14 +227,17 @@ class LocalArtifactStorage:
         with tempfile.NamedTemporaryFile(prefix="health-", dir=self.staging):
             pass
 
-    def _ingest_directory(self, source: Path) -> StoredObject:
+    def _ingest_directory(self, source: Path, *, link: bool = False) -> StoredObject:
         for candidate in sorted(source.rglob("*")):
             if candidate.is_symlink():
                 raise ValueError(f"Directory bundles cannot contain symbolic links: {candidate}")
+        before = source_signature(source) if link else None
         temporary = Path(tempfile.mkdtemp(dir=self.staging))
         try:
             payload = temporary / "payload" / source.name
-            shutil.copytree(source, payload, symlinks=False)
+            shutil.copytree(
+                source, payload, symlinks=False, copy_function=self._link_read_only if link else shutil.copy2
+            )
             files: list[dict[str, str | int]] = []
             total_bytes = 0
             # Agents hash the manifest in text order, which differs from Path order.
@@ -196,6 +250,8 @@ class LocalArtifactStorage:
                 files.append({"path": relative, "size": size, "sha256": file_digest})
             if not files:
                 raise ValueError("Directory bundle contains no files")
+            if before is not None:
+                require_unchanged(source, before)
             manifest: dict[str, object] = {
                 "version": 1,
                 "root_name": source.name,
@@ -302,6 +358,20 @@ class LocalArtifactStorage:
                     raise
         shutil.copyfile(source, destination)
         return "copy"
+
+
+def source_signature(source: Path) -> list[tuple[str, int, int]]:
+    """List every file with its size and modification time."""
+    files = [source] if source.is_file() else sorted(source.rglob("*"))
+    if any(path.is_symlink() for path in files):
+        raise ValueError("Symbolic links cannot be imported")
+    details = [(path, path.stat()) for path in files if path.is_file()]
+    return [(path.relative_to(source).as_posix(), info.st_size, info.st_mtime_ns) for path, info in details]
+
+
+def require_unchanged(source: Path, before: list[tuple[str, int, int]]) -> None:
+    if source_signature(source) != before:
+        raise ValueError("The file changed while it was being imported")
 
 
 def hash_file(path: Path) -> tuple[str, int]:

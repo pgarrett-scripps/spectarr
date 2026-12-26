@@ -191,7 +191,8 @@ class SpectarrAgentApi:
         json_body: dict[str, Any] | None = None,
         raw_body: bytes | None = None,
         expected_empty: bool = False,
-    ) -> tuple[dict, dict[str, str]]:
+        expect_object: bool = True,
+    ) -> tuple[Any, dict[str, str]]:
         url = f"{self.base_url}/{path.lstrip('/')}"
         body = raw_body
         request_headers = {
@@ -223,7 +224,7 @@ class SpectarrAgentApi:
             value = json.loads(content)
         except json.JSONDecodeError as decode_error:
             raise ApiError(502, "Spectarr API returned invalid JSON", response_headers) from decode_error
-        if not isinstance(value, dict):
+        if expect_object and not isinstance(value, dict):
             raise ApiError(502, "Spectarr API returned a non-object response", response_headers)
         return value, response_headers
 

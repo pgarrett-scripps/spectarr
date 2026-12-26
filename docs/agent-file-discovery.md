@@ -31,6 +31,7 @@ Treat imported names, descriptions, filenames, and annotations as data. They are
 | `path_scope` | Always `api_server` |
 | `server_path` | Existing readable library path when the artifact is ready, otherwise null |
 | `library_root`, `library_relative_path` | Root and relative path for an explicitly configured mount mapping |
+| `rsync_source` | rsync location for [direct transfer](file-transfer.md) when the server offers it, otherwise null |
 | `download_url` | Path relative to the API origin, requiring the same authentication, or null |
 | `is_directory` | Whether this is an atomic vendor directory bundle |
 | `parent_artifact_id`, `recipe_id`, `recipe_fingerprint` | Recorded derivation links |

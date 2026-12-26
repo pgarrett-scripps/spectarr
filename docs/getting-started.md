@@ -15,7 +15,7 @@ Importing a small open-format fixture checks the basic workflow. It does not qua
 
 ## Bring your own data
 
-Use browser uploads for individual files or batches. For files already on the server, place them in the installation's `imports` directory and use the server-path import option with a path under `/imports`. The mount is read-only, and managed import copies the source into the library.
+Use browser uploads for individual files or batches. For large amounts of data, use [direct transfer](file-transfer.md). For files already on the server, place them in the installation's `imports` directory and use the server-path import option with a path under `/imports`. The mount is read-only, and managed import copies the source into the library.
 
 Use [PRIDE import](online-dataset-import.md) to download a public dataset directly to the server. Use [external inventory](external-inventory.md) to catalog an existing archive without copying every file. Use the [acquisition agent](../services/agent/README.md) when you are ready to collect new files from an instrument computer.
 

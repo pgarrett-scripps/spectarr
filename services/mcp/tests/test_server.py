@@ -344,6 +344,21 @@ class SpectarrMcpServerTests(unittest.TestCase):
             ),
         )
 
+    def test_incoming_import_requires_write_mode_and_sends_the_expected_size(self) -> None:
+        api = FakeApi()
+        arguments = {"path": "job 1/a.raw", "experiment_id": "experiment-1", "expected_bytes": 5, "confirm": True}
+        with self.assertRaises(PermissionError):
+            SpectarrMcpServer(api).call_tool("import_incoming_file", arguments)
+        server = SpectarrMcpServer(api, allow_writes=True)
+        server.call_tool("get_incoming_folder", {})
+        server.call_tool("import_incoming_file", arguments)
+        self.assertEqual(api.calls[0][1], "/api/v1/incoming")
+        self.assertEqual(
+            api.calls[1],
+            ("POST", "/api/v1/incoming/import",
+             {"path": "job 1/a.raw", "experiment_id": "experiment-1", "expected_bytes": 5}),
+        )
+
     def test_retry_uses_retry_endpoint(self) -> None:
         api = FakeApi()
         SpectarrMcpServer(api, allow_writes=True).call_tool(

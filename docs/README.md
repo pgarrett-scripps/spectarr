@@ -11,6 +11,7 @@ Start with the [project overview](../README.md) if you want to see what Spectarr
 ## Bring in and organize data
 
 - [Batch upload](batch-import.md)
+- [Transfer large files](file-transfer.md)
 - [Public datasets from PRIDE](online-dataset-import.md)
 - [Windows and Linux acquisition agent](../services/agent/README.md)
 - [Read-only external inventory](external-inventory.md)

@@ -1572,9 +1572,11 @@ def artifact_location(
 
 
 @router.get("/artifacts/{artifact_id}/access", response_model=ArtifactAccessRead, tags=["artifacts"])
-def artifact_access(artifact_id: str, session: SessionDep, storage: StorageDep) -> ArtifactAccessRead:
+def artifact_access(
+    artifact_id: str, session: SessionDep, storage: StorageDep, settings: SettingsDep
+) -> ArtifactAccessRead:
     """Resolve file access with the caller's normal project read permissions."""
-    return artifact_access_view(fetch_or_404(session, Artifact, artifact_id), storage)
+    return artifact_access_view(fetch_or_404(session, Artifact, artifact_id), storage, settings.rsync_library)
 
 
 @router.post(

@@ -27,6 +27,7 @@ data/
 ├── .spectarr/            # Generated secrets and storage identity
 ├── spectarr.db          # SQLite metadata
 └── storage/
+    ├── incoming/        # Files sent by spectarr push, until they are imported
     ├── objects/         # Checksummed acquisitions and derivatives
     └── library/         # Readable project folders
 ```

@@ -144,7 +144,7 @@ TOOLS = [
     },
     {
         "name": "resolve_artifact",
-        "description": "Resolve an artifact ID to current availability, API-server library path, authenticated download URL, checksum, and provenance IDs. Paths may be inside a container. Existence is checked, content integrity is not reverified. Bundles require filesystem access.",
+        "description": "Resolve an artifact ID to current availability, API-server library path, rsync location for bulk copies, authenticated download URL, checksum, and provenance IDs. Paths may be inside a container. Existence is checked, content integrity is not reverified. Bundles require filesystem access.",
         "inputSchema": {
             "type": "object",
             "properties": {"artifact_id": {"type": "string"}},
@@ -412,6 +412,38 @@ TOOLS = [
                 "confirm": {"type": "boolean"},
             },
             "required": ["run_id", "body", "confirm"],
+            "additionalProperties": False,
+        },
+        "annotations": {
+            "readOnlyHint": False,
+            "destructiveHint": False,
+            "idempotentHint": False,
+            "openWorldHint": False,
+        },
+    },
+    {
+        "name": "get_incoming_folder",
+        "description": "Get the folder and rsync location where large files are placed before import_incoming_file.",
+        "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+        "annotations": {"readOnlyHint": True, "openWorldHint": False},
+    },
+    {
+        "name": "import_incoming_file",
+        "description": (
+            "Move a completely copied file or vendor folder from the incoming folder into the library as a new run. "
+            "Pass the original size so an incomplete copy is refused. Requires write mode and explicit confirmation."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "description": "Path relative to the incoming folder"},
+                "experiment_id": {"type": "string"},
+                "run_name": {"type": "string", "maxLength": 255, "description": "Defaults to the file name"},
+                "expected_bytes": {"type": "integer", "minimum": 0},
+                "expected_files": {"type": "integer", "minimum": 1},
+                "confirm": {"type": "boolean"},
+            },
+            "required": ["path", "experiment_id", "expected_bytes", "confirm"],
             "additionalProperties": False,
         },
         "annotations": {
