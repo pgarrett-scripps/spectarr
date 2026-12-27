@@ -75,7 +75,7 @@ class TransferTests(unittest.TestCase):
         self.assertEqual(client.posts[0], client.posts[1])
         self.assertEqual(client.posts[0][1]["path"], f"{key}/my sample.raw")
         self.assertEqual(client.posts[0][1]["expected_bytes"], 5)
-        self.assertEqual(rsync.call_args.args[0], ["--partial", "--mkpath", "--", str(source), f"ty@storage:{key}/"])
+        self.assertEqual(rsync.call_args.args[0], ["--partial", "--mkpath", "--chmod=u+w", "--", str(source), f"ty@storage:{key}/"])
         self.assertEqual(lines[0]["run_id"], "r1")
         self.assertTrue(source.exists())
 
@@ -85,6 +85,19 @@ class TransferTests(unittest.TestCase):
         code, rsync, _ = self.push(FakeClient([ARTIFACT]), source)
         self.assertEqual(code, 0)
         rsync.assert_not_called()
+
+    def test_push_refuses_a_sciex_run_without_its_scan_file(self) -> None:
+        run, scan = self.root / "a.wiff", self.root / "a.wiff.scan"
+        for path in (run, scan, self.root / "a.b.wiff.scan", self.root / "ab.wiff.scan", self.root / "a.txt"):
+            path.write_bytes(b"1")
+        client = FakeClient([])
+        code, rsync, lines = self.push(client, self.root)
+        self.assertEqual(code, 1)
+        self.assertIn("a.wiff.scan", lines[0]["error"])
+        self.assertEqual(client.posts, [])
+        rsync.assert_not_called()
+        code, _, lines = self.push(FakeClient([ARTIFACT, ARTIFACT]), run, scan)
+        self.assertEqual((code, len(lines)), (0, 2))
 
     def test_folder_push_finds_vendor_folders_and_compressed_files(self) -> None:
         (self.root / "nested" / "one.d").mkdir(parents=True)

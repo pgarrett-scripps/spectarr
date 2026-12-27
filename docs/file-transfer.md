@@ -12,6 +12,7 @@ spectarr get PROJECT_ID --format mzML -o ./data
 ```
 
 - `push` accepts files, vendor folders such as `.d`, and folders that contain them. Each file or vendor folder becomes one run. Your originals stay where they are.
+- A SCIEX run has a `.wiff` file and a `.wiff.scan` file. `push` refuses the first without the second. Name both files to store them. They become two separate runs, and Spectarr cannot open them yet.
 - `push` can be repeated. It skips files that it already imported into the same experiment. A file counts as the same when its name, size and modification time match.
 - `get` accepts file, run, experiment and project IDs. It fetches the original files unless you choose another format.
 - Add `--json` for one JSON result per file. The exit code is 1 when any file failed.

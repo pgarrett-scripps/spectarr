@@ -77,6 +77,23 @@ async def test_vendor_folder_moves_into_library(client, hierarchy, incoming):
 
 
 @pytest.mark.anyio
+async def test_import_succeeds_when_the_incoming_copy_cannot_be_removed(client, hierarchy, incoming, monkeypatch):
+    def refuse(root):
+        raise PermissionError(root)
+
+    monkeypatch.setattr(LocalArtifactStorage, "_remove_tree", staticmethod(refuse))
+    bundle = incoming / str(uuid4()) / "locked.d"
+    bundle.mkdir(parents=True)
+    (bundle / "analysis.tdf").write_bytes(uuid4().bytes)
+    headers = {"Idempotency-Key": str(uuid4())}
+    payload = body(bundle, incoming, hierarchy)
+    first = await client.post(URL, json=payload, headers=headers)
+    second = await client.post(URL, json=payload, headers=headers)
+    assert first.status_code == second.status_code == 201, first.text
+    assert first.json()["id"] == second.json()["id"]
+
+
+@pytest.mark.anyio
 async def test_repeated_key_returns_the_first_import(client, hierarchy, incoming):
     source = place(incoming, "again.mgf")
     headers = {"Idempotency-Key": str(uuid4())}
