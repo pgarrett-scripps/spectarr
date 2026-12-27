@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 from uuid import uuid4
 
@@ -48,6 +49,19 @@ async def test_file_moves_into_library_without_a_copy(client, hierarchy, incomin
         assert session.get(Run, artifact["run_id"]).name == "my sample"
     assert stored.stat().st_ino == inode
     assert stored.stat().st_mode & 0o777 == 0o444
+
+
+@pytest.mark.anyio
+async def test_library_manifests_list_the_new_file(client, hierarchy, incoming):
+    source = place(incoming, "listed.mgf")
+    artifact = (await client.post(URL, json=body(source, incoming, hierarchy))).json()
+    library = get_settings().storage_root / "library"
+    project = (library / artifact["library_path"]).parents[1]
+    manifest = json.loads((project / "spectarr-project.json").read_text())
+    run_file = json.loads((project / ".spectarr" / "runs" / f"{artifact['run_id']}.json").read_text())
+    listed = next(run for run in manifest["runs"] if run["id"] == artifact["run_id"])
+    assert [item["id"] for item in listed["artifacts"]] == [artifact["id"]]
+    assert [item["id"] for item in run_file["artifacts"]] == [artifact["id"]]
 
 
 @pytest.mark.anyio
