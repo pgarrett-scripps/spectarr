@@ -35,6 +35,7 @@ from .extraction_summary import summarize_payload
 from .library import LibraryMaterializer
 from .run_summary import METRIC_KEYS, select_run_extraction, summary_basis
 from .models import (
+    ArtifactRole,
     Agent,
     ApiToken,
     Artifact,
@@ -62,6 +63,7 @@ from .models import (
     WebhookDelivery,
     WebhookDestination,
 )
+from .sciex import require_sciex_run
 from .pipeline import enqueue_webhook_deliveries, schedule_source_pipeline
 from .processing import reconcile_processing_rule
 from .schemas import (
@@ -823,6 +825,11 @@ def create_upload_session(
             if existing_session.state == UploadState.COMPLETED:
                 cleanup_upload(storage, existing_session)
             return upload_session_view(existing_session)
+    if payload.role == ArtifactRole.SOURCE:
+        try:
+            require_sciex_run(payload.filename, payload.bundle_manifest.model_dump() if payload.bundle_manifest else None)
+        except ValueError as error:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(error)) from error
     size = payload.total_size if payload.total_size is not None else bundle_total_size(payload.bundle_manifest.model_dump())
     if size > get_settings().max_upload_bytes:
         raise HTTPException(status.HTTP_413_CONTENT_TOO_LARGE, "Upload exceeds configured size limit")

@@ -12,7 +12,7 @@ spectarr get PROJECT_ID --format mzML -o ./data
 ```
 
 - `push` accepts files, vendor folders such as `.d`, and folders that contain them. Each file or vendor folder becomes one run. Your originals stay where they are.
-- A SCIEX run has a `.wiff` file and a `.wiff.scan` file. `push` refuses the first without the second. Name both files to store them. They become two separate runs, and Spectarr cannot open them yet.
+- A SCIEX run has a `.wiff` file and a `.wiff.scan` file beside it. `push` sends both as one run, with any `.wiff2`, `.wiff.mtd` and `.timeseries.data` files. Name the `.wiff` file or the folder. `get` returns the files side by side.
 - `push` can be repeated. It skips files that it already imported into the same experiment. A file counts as the same when its name, size and modification time match.
 - `get` accepts file, run, experiment and project IDs. It fetches the original files unless you choose another format.
 - Add `--json` for one JSON result per file. The exit code is 1 when any file failed.
@@ -92,6 +92,8 @@ Copy the file to a new folder inside `incoming`, then call `POST /api/v1/incomin
 ```json
 {"path": "my-job/run1.raw", "experiment_id": "EXPERIMENT_ID", "expected_bytes": 1073741824}
 ```
+
+For a SCIEX run, put the `.wiff` file and its companions in a folder with the name of the `.wiff` file, such as `my-job/run1.wiff/`, and import that folder.
 
 Send an `Idempotency-Key` header with a UUID so that a repeated request returns the first import. The answer is 404 while the file is missing or incomplete, and 409 with `Retry-After` while it is being imported. `GET /api/v1/incoming` returns the locations. The MCP tools `get_incoming_folder` and `import_incoming_file` do the same. The import tool needs MCP write mode.
 

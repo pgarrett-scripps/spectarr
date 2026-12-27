@@ -86,18 +86,22 @@ class TransferTests(unittest.TestCase):
         self.assertEqual(code, 0)
         rsync.assert_not_called()
 
-    def test_push_refuses_a_sciex_run_without_its_scan_file(self) -> None:
+    def test_push_sends_the_files_of_a_sciex_run_together(self) -> None:
         run, scan = self.root / "a.wiff", self.root / "a.wiff.scan"
-        for path in (run, scan, self.root / "a.b.wiff.scan", self.root / "ab.wiff.scan", self.root / "a.txt"):
-            path.write_bytes(b"1")
+        run.write_bytes(b"12")
         client = FakeClient([])
-        code, rsync, lines = self.push(client, self.root)
-        self.assertEqual(code, 1)
-        self.assertIn("a.wiff.scan", lines[0]["error"])
-        self.assertEqual(client.posts, [])
+        code, rsync, lines = self.push(client, run)
+        self.assertEqual((code, client.posts), (1, []))
+        self.assertIn("a.wiff.scan is missing", lines[0]["error"])
         rsync.assert_not_called()
-        code, _, lines = self.push(FakeClient([ARTIFACT, ARTIFACT]), run, scan)
-        self.assertEqual((code, len(lines)), (0, 2))
+        scan.write_bytes(b"345")
+        for paths in ([self.root], [run, scan], [scan]):
+            client = FakeClient([absent(), ARTIFACT])
+            code, rsync, lines = self.push(client, *paths)
+            self.assertEqual((code, len(lines)), (0, 1))
+            payload, key = client.posts[0][1:]
+            self.assertEqual((payload["path"], payload["expected_bytes"], payload["expected_files"]), (f"{key}/a.wiff", 5, 2))
+            self.assertEqual(rsync.call_args.args[0][-3:], [str(run), str(scan), f"ty@storage:{key}/a.wiff/"])
 
     def test_folder_push_finds_vendor_folders_and_compressed_files(self) -> None:
         (self.root / "nested" / "one.d").mkdir(parents=True)
@@ -149,6 +153,14 @@ class TransferTests(unittest.TestCase):
                 self.assertEqual(transfer.get(FakeClient(found=found), arguments), 0)
             rsync.assert_called_once()
             self.assertEqual(json.loads(output.getvalue())["file"], str(self.root / "out" / expected))
+        found["runs/r1/artifacts"] = [{**item("wiff", "source", "WIFF"), "original_filename": "a.wiff", "bundle_manifest": {"files": []}}]
+        found["artifacts/wiff/access"] = {"rsync_source": "ty@storage:p/raw/a__1.wiff"}
+        arguments = Namespace(ids=["r1"], output=self.root / "out", format=None, json=True, quiet=True)
+        output = io.StringIO()
+        with patch.object(transfer, "run_rsync") as rsync, redirect_stdout(output), redirect_stderr(io.StringIO()):
+            self.assertEqual(transfer.get(FakeClient(found=found), arguments), 0)
+        self.assertEqual(rsync.call_args.args[0][-2], "ty@storage:p/raw/a__1.wiff/")
+        self.assertEqual(json.loads(output.getvalue())["file"], str(self.root / "out" / "a.wiff"))
 
     def test_rsync_retries_network_errors_only(self) -> None:
         for codes, calls in (([255, 0], 2), ([1], 1)):

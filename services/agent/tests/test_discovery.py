@@ -34,6 +34,20 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual([item.path.name for item in candidates], ["bruker.d", "sample.mzML"])
         self.assertEqual(candidates[0].kind, "bundle")
 
+    def test_sciex_files_are_one_acquisition(self) -> None:
+        run = self.root / "a.wiff"
+        for name in ("a.wiff", "a.wiff2", "a.b.wiff.scan"):
+            (self.root / name).write_text(name)
+        candidate = next(item for item in self.scanner.discover() if item.format == "WIFF")
+        self.assertIn("a.wiff.scan is missing", self.scanner.snapshot(candidate).reason)
+        (self.root / "a.wiff.scan").write_text("spectra")
+        self.assertEqual([item.path.name for item in self.scanner.discover()], ["a.wiff"])
+        self.assertEqual(self.scanner.snapshot(candidate).file_count, 3)
+        acquisition = self.scanner.hash_candidate(candidate)
+        self.assertEqual(acquisition.manifest["root_name"], "a.wiff")
+        self.assertEqual([item["path"] for item in acquisition.manifest["files"]], ["a.wiff", "a.wiff.scan", "a.wiff2"])
+        self.assertEqual(acquisition.path, run.resolve())
+
     def test_bundle_waits_while_temp_or_lock_marker_exists(self) -> None:
         bundle = self.root / "active.d"
         bundle.mkdir()

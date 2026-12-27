@@ -11,7 +11,7 @@ import numpy as np
 from spectarr_extractor.providers.base import ProviderError
 from spectarr_extractor.providers.vendor import RawbridgeProvider
 from spectarr_extractor.spectra import SpectrumAccessError, SpxtacularSpectrumSource
-from spectarr_extractor.vendor_spectra import _THERMO_MAGIC, scan_number
+from spectarr_extractor.vendor_spectra import _THERMO_MAGIC, open_run, scan_number
 
 
 class ReadError(Exception):
@@ -132,6 +132,14 @@ class VendorSpectrumTests(VendorTestCase):
         self.assertEqual(result['metadata']['spectrum_type'], 'profile')
         self.source.read('sample.d', ms_level=2, index=0)
         self.assertEqual(self.opened, [('sample.raw', {'peak_picking': {'enabled': True}}), ('sample.d', {})])
+
+    def test_opens_the_wiff_file_inside_a_stored_sciex_run(self):
+        stored = self.root / 'stored__1.wiff'
+        stored.mkdir()
+        for name in ('sample.wiff', 'sample.wiff.scan'):
+            (stored / name).write_bytes(b'x')
+        open_run(stored)
+        self.assertEqual(self.opened, [('sample.wiff', {})])
 
     def test_unknown_or_wrong_level_identity_does_not_substitute_another_spectrum(self):
         for native in ('missing', 'frame=2 scan=150-175'):

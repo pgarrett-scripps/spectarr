@@ -88,6 +88,17 @@ class RawbridgeRunnerTests(unittest.TestCase):
         self.assertEqual([path.name for path in self.output.iterdir()], ["sample.mgf"])
         self.assertEqual((bundle / "analysis.tdf").read_bytes(), b"tdf")
 
+    def test_opens_the_wiff_file_inside_a_stored_sciex_run(self) -> None:
+        run = self.root / "sample__1.wiff"
+        run.mkdir()
+        for name in ("sample.wiff", "sample.wiff.scan"):
+            (run / name).write_bytes(b"x")
+        report = self.runner("assert source.is_file() and Path(str(source) + '.scan').is_file()").run(
+            run, self.output, compile_recipe(definition()), "sample.wiff"
+        )
+        self.assertEqual(report.return_code, 0, report.stderr)
+        self.assertEqual([path.name for path in self.output.iterdir()], ["sample.mgf"])
+
     def test_keeps_files_a_reader_creates_out_of_a_stored_bundle(self) -> None:
         bundle = self.root / "sample.d"
         (bundle / "1.m").mkdir(parents=True)
