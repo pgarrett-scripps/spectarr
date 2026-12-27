@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 from pathlib import Path
 from typing import Annotated
 from uuid import UUID, uuid4
@@ -24,9 +25,10 @@ from .auth import require_visible
 from .locking import file_lock
 from .models import Artifact, ArtifactRole, Experiment
 from .schemas import ArtifactRead, RunCreate
-from .storage import source_signature
+from .storage import LocalArtifactStorage, source_signature
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
 
 
 class IncomingRead(BaseModel):
@@ -83,7 +85,7 @@ def import_incoming(
                 if existing.run.experiment_id != payload.experiment_id or existing.original_filename != source.name:
                     raise HTTPException(status.HTTP_409_CONFLICT, "Import key already belongs to a different file")
                 if source.exists():
-                    storage.remove_incoming(source, root, existing.storage_key)
+                    remove_imported(storage, source, root, existing.storage_key)
                 return existing
             session.commit()
             require_complete(source, payload)
@@ -110,12 +112,20 @@ def import_incoming(
                 recipe_id=None,
                 artifact_id=artifact_id,
             )
-            storage.remove_incoming(source, root, stored.key)
+            remove_imported(storage, source, root, stored.key)
             return artifact
     except BlockingIOError as error:
         raise HTTPException(
             status.HTTP_409_CONFLICT, "This file is being imported", headers={"Retry-After": "5"}
         ) from error
+
+
+def remove_imported(storage: LocalArtifactStorage, source: Path, root: Path, key: str) -> None:
+    """Empty the incoming folder. The import is already saved, so a failure here must not fail it."""
+    try:
+        storage.remove_incoming(source, root, key)
+    except OSError:
+        logger.warning("Could not remove %s after its import", source, exc_info=True)
 
 
 def default_run_name(source: Path) -> str:
