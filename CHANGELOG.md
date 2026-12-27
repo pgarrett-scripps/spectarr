@@ -2,6 +2,11 @@
 
 All notable changes to Spectarr will be documented in this file. Releases follow Semantic Versioning.
 
+## Unreleased
+
+- Add `spectarr link`, which fills a folder with links to a project's original files in a mounted library, under their original names. It can also replace local copies after comparing them with the library.
+- List a newly imported file in `spectarr-project.json` and its run manifest right away. Before, the newest import was missing until the next one.
+
 ## 0.7.0 - 2026-12-26
 
 - Add `spectarr push` and `spectarr get`, which copy files straight to and from the storage machine with rsync. Interrupted copies continue, and repeated pushes skip imported files.

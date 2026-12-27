@@ -157,7 +157,7 @@ class TransferTests(unittest.TestCase):
             os.environ.pop("SPECTARR_API_KEY", None)
             with self.assertRaisesRegex(transfer.TransferError, "spectarr login"):
                 transfer.load_login()
-            path = transfer.save_login("https://spectarr.example", "secret")
+            path = transfer.save_settings(url="https://spectarr.example", token="secret")
             self.assertEqual(transfer.load_login(), ("https://spectarr.example", "secret"))
             if os.name == "posix":
                 self.assertEqual(path.stat().st_mode & 0o777, 0o600)

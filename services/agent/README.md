@@ -4,7 +4,7 @@ The acquisition agent runs beside an instrument workstation or file server. It w
 
 The standalone Windows installer includes its own runtime. Source installs support Windows and Linux with Python 3.11 or newer and have no third-party runtime dependencies.
 
-This package also installs the `spectarr` command, which sends and fetches files on request. See [Transfer large files](../../docs/file-transfer.md).
+This package also installs the `spectarr` command, which sends, fetches and links files on request. See [Transfer large files](../../docs/file-transfer.md).
 
 ## Safety model
 

@@ -41,9 +41,13 @@ def config_path() -> Path:
     return Path(base) / "spectarr" / "client.json"
 
 
-def load_login() -> tuple[str, str]:
+def load_settings() -> dict[str, str]:
     path = config_path()
-    saved = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+    return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+
+
+def load_login() -> tuple[str, str]:
+    saved = load_settings()
     url = os.environ.get("SPECTARR_URL") or saved.get("url")
     token = os.environ.get("SPECTARR_API_KEY") or saved.get("token")
     if not url or not token:
@@ -51,13 +55,14 @@ def load_login() -> tuple[str, str]:
     return url, token
 
 
-def save_login(url: str, token: str) -> Path:
+def save_settings(**values: str) -> Path:
     path = config_path()
+    settings = {**load_settings(), **values}
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix(".tmp")
     temporary.unlink(missing_ok=True)
     with os.fdopen(os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8") as stream:
-        json.dump({"url": url, "token": token}, stream)
+        json.dump(settings, stream)
     os.replace(temporary, path)
     return path
 
@@ -309,7 +314,7 @@ def login(arguments: argparse.Namespace) -> int:
     if not token:
         raise TransferError("No token given")
     Client(url, token).get("projects", limit=1)
-    print(f"Logged in. Saved to {save_login(url, token)}")
+    print(f"Logged in. Saved to {save_settings(url=url, token=token)}")
     return 0
 
 
@@ -332,8 +337,20 @@ def build_parser() -> argparse.ArgumentParser:
     fetch.add_argument("-o", "--output", type=Path, default=Path("."))
     fetch.add_argument("--format", help="Fetch this format, such as mzML, instead of the original files")
 
-    for item in (command, fetch):
+    links = commands.add_parser("link", help="Link a project's original files from a mounted library into a folder")
+    links.add_argument("project", help="Project name or ID")
+    links.add_argument("directory", metavar="DIR", type=Path, help="Folder to fill with links")
+    links.add_argument("--experiment", help="Experiment name or ID. Without it, all runs of the project are linked")
+    links.add_argument("--library", type=Path, help="Mounted library folder. It is remembered for the next time")
+    links.add_argument("--dry-run", action="store_true", help="Show what would happen and change nothing")
+    links.add_argument(
+        "--replace-verified", action="store_true",
+        help="DELETE a real file or folder that is in the way and link it instead, after all its files match the library by name, size and SHA-256",
+    )
+
+    for item in (command, fetch, links):
         item.add_argument("--json", action="store_true", help="Print one JSON object per file")
+    for item in (command, fetch):
         item.add_argument("--quiet", action="store_true", help="Hide the progress display")
     return parser
 
@@ -343,6 +360,10 @@ def main() -> int:
     try:
         if arguments.command == "login":
             return login(arguments)
+        if arguments.command == "link":
+            from .link import link
+
+            return link(arguments)
         client = Client(*load_login())
         return (push if arguments.command == "push" else get)(client, arguments)
     except KeyboardInterrupt:
