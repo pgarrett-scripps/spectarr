@@ -1,6 +1,6 @@
 # Spectarr 0.7.1
 
-Spectarr 0.7.1 fixes `spectarr push` for vendor folders that contain read-only folders. The files were imported, but the push reported a server error. Update the `spectarr` command on each computer as well as the server.
+Spectarr 0.7.1 fixes `spectarr push` for vendor folders that contain read-only folders. The files were imported, but the push reported a server error. It also refuses to send a SCIEX `.wiff` file without its `.wiff.scan` file, which 0.7.0 left out without a message. Update the `spectarr` command on each computer as well as the server.
 
 Version 0.7.0 added direct transfer for large files:
 

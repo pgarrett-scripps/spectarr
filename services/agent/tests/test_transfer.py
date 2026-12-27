@@ -86,6 +86,19 @@ class TransferTests(unittest.TestCase):
         self.assertEqual(code, 0)
         rsync.assert_not_called()
 
+    def test_push_refuses_a_sciex_run_without_its_scan_file(self) -> None:
+        run, scan = self.root / "a.wiff", self.root / "a.wiff.scan"
+        for path in (run, scan, self.root / "a.b.wiff.scan", self.root / "ab.wiff.scan", self.root / "a.txt"):
+            path.write_bytes(b"1")
+        client = FakeClient([])
+        code, rsync, lines = self.push(client, self.root)
+        self.assertEqual(code, 1)
+        self.assertIn("a.wiff.scan", lines[0]["error"])
+        self.assertEqual(client.posts, [])
+        rsync.assert_not_called()
+        code, _, lines = self.push(FakeClient([ARTIFACT, ARTIFACT]), run, scan)
+        self.assertEqual((code, len(lines)), (0, 2))
+
     def test_folder_push_finds_vendor_folders_and_compressed_files(self) -> None:
         (self.root / "nested" / "one.d").mkdir(parents=True)
         (self.root / "nested" / "one.d" / "analysis.tdf").write_bytes(b"x")

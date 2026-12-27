@@ -27,6 +27,9 @@ from .discovery import AcquisitionScanner, Candidate, Snapshot
 
 TRANSFER_ATTEMPTS = 6
 IMPORT_WAIT_SECONDS = 6 * 3600
+# SCIEX keeps the spectra in files beside the .wiff file.
+SCIEX_SUFFIXES = {".wiff", ".wiff2"}
+SCIEX_FILES = (".wiff", ".wiff2", ".wiff.scan", ".wiff.mtd", ".timeseries.data")
 COMPRESSED_SUFFIXES = (".mzml.gz", ".mgf.gz", ".ms2.gz")
 # rsync exit codes that a later attempt can fix: network, timeout, partial transfer.
 RETRY_CODES = {10, 11, 12, 23, 24, 30, 35, 255}
@@ -223,8 +226,20 @@ def push_one(client: Client, target: str, experiment: dict, item: Candidate, sna
     return artifact
 
 
+def missing_companions(path: Path, sent: set[Path]) -> list[str]:
+    """Name the files that belong to a SCIEX run but are not part of this push."""
+    if path.suffix.lower() not in SCIEX_SUFFIXES:
+        return []
+    names = {f"{path.stem}{suffix}".casefold() for suffix in SCIEX_FILES}
+    return sorted(
+        item.name for item in path.parent.iterdir()
+        if item.name.casefold() in names and item.resolve() not in sent
+    )
+
+
 def push(client: Client, arguments: argparse.Namespace) -> int:
     scanner, items = find_acquisitions(arguments.paths)
+    sent = {item.path for item in items}
     target = client.get("incoming").get("rsync_incoming")
     if not target:
         raise TransferError("This server has no direct transfer set up (SPECTARR_RSYNC_INCOMING)")
@@ -234,6 +249,9 @@ def push(client: Client, arguments: argparse.Namespace) -> int:
         result: dict[str, Any] = {"file": str(item.path)}
         print(f"[{number}/{len(items)}] {item.path.name}", file=sys.stderr)
         try:
+            missing = missing_companions(item.path, sent)
+            if missing:
+                raise TransferError(f"Not sent: this SCIEX run also needs {', '.join(missing)}. Name those files too")
             snapshot = scanner.snapshot(item)
             if snapshot.blocked:
                 raise TransferError(snapshot.reason or "The file is still being written")
