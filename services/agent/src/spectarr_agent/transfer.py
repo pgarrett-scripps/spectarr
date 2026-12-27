@@ -215,7 +215,8 @@ def push_one(client: Client, target: str, experiment: dict, item: Candidate, sna
         return artifact
     separator = "" if target.endswith((":", "/")) else "/"
     # Each push has its own folder, so a partial file there cannot mix with another transfer.
-    run_rsync(["--partial", "--mkpath", "--", str(item.path), f"{target}{separator}{key}/"], quiet=quiet)
+    # Vendor software can leave read-only folders, which the server could not empty after the import.
+    run_rsync(["--partial", "--mkpath", "--chmod=u+w", "--", str(item.path), f"{target}{separator}{key}/"], quiet=quiet)
     artifact = request_import(client, payload, key)
     if artifact is None:
         raise TransferError("The file did not arrive completely. It may have changed while it was sent")

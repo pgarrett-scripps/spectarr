@@ -2,6 +2,11 @@
 
 All notable changes to Spectarr will be documented in this file. Releases follow Semantic Versioning.
 
+## 0.7.1 - 2026-12-27
+
+- Fix `spectarr push` for vendor folders that contain read-only folders. The files were imported, but the push reported a server error and left folders behind in `incoming`.
+- Report an import as successful when only the clean-up of `incoming` fails.
+
 ## 0.7.0 - 2026-12-26
 
 - Add `spectarr push` and `spectarr get`, which copy files straight to and from the storage machine with rsync. Interrupted copies continue, and repeated pushes skip imported files.
