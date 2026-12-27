@@ -4,6 +4,8 @@ All notable changes to Spectarr will be documented in this file. Releases follow
 
 ## 0.7.1 - 2026-12-27
 
+- Add `spectarr link`, which fills a folder with links to a project's original files in a mounted library, under their original names. It can also replace local copies after comparing them with the library.
+- List a newly imported file in `spectarr-project.json` and its run manifest right away. Before, the newest import was missing until the next one.
 - Fix `spectarr push` for vendor folders that contain read-only folders. The files were imported, but the push reported a server error and left folders behind in `incoming`.
 - Refuse to push a SCIEX `.wiff` file without its `.wiff.scan` file, which holds the spectra. Before, a folder push left the `.wiff.scan` file out without a message.
 - Report an import as successful when only the clean-up of `incoming` fails.

@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from sqlalchemy import or_, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, object_session
 
 from .models import Artifact, ArtifactRole, ArtifactState, Project, Run
 from .storage import LocalArtifactStorage
@@ -219,6 +219,10 @@ class LibraryMaterializer:
         artifact.library_path = library_key
         artifact.materialization_mode = mode
         if update_manifests:
+            session = object_session(artifact)
+            if session is not None and artifact not in artifact.run.artifacts:
+                # The run was loaded before this artifact was added.
+                session.expire(artifact.run, ["artifacts"])
             self.write_run_manifest(artifact.run)
             self.write_project_manifest(project)
         return library_key
