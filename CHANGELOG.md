@@ -2,6 +2,14 @@
 
 All notable changes to Spectarr will be documented in this file. Releases follow Semantic Versioning.
 
+## 0.7.0 - 2026-12-26
+
+- Add `spectarr push` and `spectarr get`, which copy files straight to and from the storage machine with rsync. Interrupted copies continue, and repeated pushes skip imported files.
+- Add an `incoming` folder inside the storage folder. Files placed there are linked into the library without a second copy, then removed from `incoming`.
+- Add `GET /api/v1/incoming`, `POST /api/v1/incoming/import`, and the MCP tools `get_incoming_folder` and `import_incoming_file`.
+- Show the rsync location of a file in `/artifacts/{artifact_id}/access` and the MCP tool `resolve_artifact`.
+- Add `scripts/spectarr-rsync-gate`, which limits an SSH key to adding incoming files and reading the library.
+
 ## 0.6.2 - 2026-12-26
 
 - Open the first spectrum of an MGF file in well under a second instead of about ten. The reader unpacks only as far as the selected scan.

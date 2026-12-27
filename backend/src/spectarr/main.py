@@ -15,6 +15,7 @@ from . import __version__
 from .api import router
 from .backup_api import router as backup_router
 from .external_api import router as external_router
+from .incoming_api import router as incoming_router
 from .remote_api import router as remote_router
 from .remote_worker import tick as download_tick
 from .remote_settings import MAX_CONCURRENCY
@@ -44,6 +45,7 @@ async def lifespan(_app: FastAPI):
             from pathlib import Path
 
             Path(database_path).parent.mkdir(parents=True, exist_ok=True)
+    settings.incoming_folder.mkdir(parents=True, exist_ok=True)
     run_migrations()
     with maintenance_lock(settings.storage_root, exclusive=True, blocking=True), SessionLocal() as session:
         storage = LocalArtifactStorage(
@@ -150,6 +152,7 @@ app.include_router(auth_router, prefix=settings.api_prefix)
 app.include_router(backup_router, prefix=settings.api_prefix)
 app.include_router(router, prefix=settings.api_prefix, dependencies=[Depends(require_request_access), Depends(guard_storage_mutation)])
 app.include_router(external_router, prefix=settings.api_prefix, dependencies=[Depends(require_request_access), Depends(guard_storage_mutation)])
+app.include_router(incoming_router, prefix=settings.api_prefix, dependencies=[Depends(require_request_access), Depends(guard_storage_mutation)])
 app.include_router(remote_router, prefix=settings.api_prefix, dependencies=[Depends(require_request_access), Depends(guard_storage_mutation)])
 app.include_router(platform_router, prefix=settings.api_prefix, dependencies=[Depends(require_request_access), Depends(guard_storage_mutation)])
 

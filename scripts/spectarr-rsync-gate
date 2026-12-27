@@ -1,0 +1,28 @@
+#!/bin/sh
+# SSH forced command for spectarr push and spectarr get.
+# Allows rsync to write new files into incoming and read the library, and nothing else.
+#
+# authorized_keys on the storage machine:
+#   restrict,command="/usr/local/bin/spectarr-rsync-gate /path/to/spectarr/storage" ssh-ed25519 AAAA...
+set -eu
+
+storage=${1:?storage folder is required}
+command=${SSH_ORIGINAL_COMMAND:-}
+
+case $command in
+  *" --inplace"* | *" --append"* | *" --write-devices"*)
+    # An imported file shares its data with the library, so it must never be written in place.
+    echo "This rsync option is not allowed" >&2
+    exit 1
+    ;;
+  "rsync --server --sender "*)
+    exec rrsync -ro "$storage/library"
+    ;;
+  "rsync --server "*)
+    exec rrsync -wo -no-del -no-lock "$storage/incoming"
+    ;;
+  *)
+    echo "This key only allows spectarr push and spectarr get" >&2
+    exit 1
+    ;;
+esac

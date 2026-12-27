@@ -28,6 +28,7 @@ class ArtifactAccessRead(BaseModel):
     library_root: str
     library_relative_path: str | None
     server_path: str | None = Field(description="Read-only library path on the API server, possibly inside a container")
+    rsync_source: str | None = Field(default=None, description="rsync location of the library file, when the server offers one")
     download_url: str | None = Field(description="Authenticated path relative to the API origin, absent for directory bundles")
     parent_artifact_id: str | None
     recipe_id: str | None
@@ -35,7 +36,13 @@ class ArtifactAccessRead(BaseModel):
     usage_note: str
 
 
-def artifact_access_view(artifact: Artifact, storage: LocalArtifactStorage) -> ArtifactAccessRead:
+def rsync_join(location: str, path: str) -> str:
+    return location + path if location.endswith((":", "/")) else f"{location}/{path}"
+
+
+def artifact_access_view(
+    artifact: Artifact, storage: LocalArtifactStorage, rsync_library: str | None = None
+) -> ArtifactAccessRead:
     is_directory = artifact.bundle_manifest is not None
     ready = artifact.state == ArtifactState.READY
     object_path = storage.resolve(artifact.storage_key)
@@ -70,6 +77,10 @@ def artifact_access_view(artifact: Artifact, storage: LocalArtifactStorage) -> A
         "library_root": str(storage.library),
         "library_relative_path": artifact.library_path,
         "server_path": str(library_path) if ready and library_exists else None,
+        "rsync_source": (
+            rsync_join(rsync_library, artifact.library_path)
+            if rsync_library and artifact.library_path and ready and library_exists else None
+        ),
         "download_url": (
             f"/api/v1/artifacts/{artifact.id}/download"
             if ready and object_exists and not is_directory else None

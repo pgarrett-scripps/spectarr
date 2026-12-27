@@ -250,6 +250,20 @@ class SpectarrMcpServer:
                 f"/api/v1/runs/{run_id}/annotations",
                 {"body": body, "tags": arguments.get("tags") or [], "author": arguments.get("author")},
             )
+        elif name == "get_incoming_folder":
+            value = self.api.get("/api/v1/incoming")
+        elif name == "import_incoming_file":
+            self._require_write(arguments)
+            payload: dict[str, Any] = {
+                "path": self._plain_string(arguments.get("path", ""), "path", 4096),
+                "experiment_id": self._required_id(arguments, "experiment_id"),
+                "expected_bytes": self._integer(arguments.get("expected_bytes"), "expected_bytes", 0),
+            }
+            if "expected_files" in arguments:
+                payload["expected_files"] = self._integer(arguments["expected_files"], "expected_files", 1)
+            if "run_name" in arguments:
+                payload["run_name"] = self._plain_string(arguments["run_name"], "run_name", 255)
+            value = self.api.post("/api/v1/incoming/import", payload)
         elif name == "retry_job":
             self._require_write(arguments)
             job_id = self._required_id(arguments, "job_id")
