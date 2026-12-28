@@ -136,7 +136,7 @@ jobs:
           cp services/converter/README.md release/bundle/conversion.md
           cp release/notes.md docs/release-0.5.0.md docs/acceptance-0.5.0.json release/bundle/
           cp docs/getting-started.md docs/data-and-storage.md release/bundle/
-          cp docs/file-transfer.md docs/external-inventory.md docs/agent-file-discovery.md docs/online-dataset-import.md docs/latest-dependency-migration-2026-09-25.md release/bundle/
+          cp docs/file-transfer.md docs/describing-runs.md docs/external-inventory.md docs/agent-file-discovery.md docs/online-dataset-import.md docs/latest-dependency-migration-2026-09-25.md release/bundle/
           tar -C release/bundle -czf "release/spectarr-${version}.tar.gz" .
           (
             cd release
