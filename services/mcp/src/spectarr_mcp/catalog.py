@@ -59,18 +59,6 @@ RESOURCE_TEMPLATES = [
         "mimeType": "application/json",
     },
     {
-        "uriTemplate": "spectarr://projects/{project_id}/sdrf",
-        "name": "Project SDRF metadata",
-        "description": "Ordered SDRF table, mappings, validation status, and provenance for a project",
-        "mimeType": "application/json",
-    },
-    {
-        "uriTemplate": "spectarr://projects/{project_id}/submission",
-        "name": "Project repository submission readiness",
-        "description": "Repository package file counts, mappings, and SDRF readiness",
-        "mimeType": "application/json",
-    },
-    {
         "uriTemplate": "spectarr://runs/{run_id}",
         "name": "MassSpec run",
         "description": "Run metadata and source completeness",
@@ -108,6 +96,16 @@ RESOURCE_TEMPLATES = [
     },
 ]
 
+
+DATASET = {"type": "string", "description": "Where the runs were published, such as PXD000001"}
+RUN_VALUES = {
+    "type": "object",
+    "additionalProperties": {"type": "string"},
+    "description": (
+        "Values by name: sample, organism, tissue, disease, cell type, cell line, donor, condition, label, enzyme, fraction, "
+        "instrument, method, date, or an SDRF column such as characteristics[age]"
+    ),
+}
 
 TOOLS = [
     {
@@ -154,57 +152,34 @@ TOOLS = [
         "annotations": {"readOnlyHint": True, "openWorldHint": False},
     },
     {
-        "name": "get_project_sdrf",
-        "description": "Get the exact ordered SDRF table and validation state for a project.",
+        "name": "list_datasets",
+        "description": "List the public or own datasets that runs come from, such as PXD000001, with run counts and the SDRF file that describes them.",
+        "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+        "annotations": {"readOnlyHint": True, "openWorldHint": False},
+    },
+    {
+        "name": "get_sdrf",
+        "description": "Write runs as one SDRF 2.0.0 table in content, and list what is still missing for a valid table. Get run IDs from search_runs.",
         "inputSchema": {
             "type": "object",
-            "properties": {"project_id": {"type": "string"}},
-            "required": ["project_id"],
+            "properties": {"run_ids": {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 1000}},
+            "required": ["run_ids"],
             "additionalProperties": False,
         },
         "annotations": {"readOnlyHint": True, "openWorldHint": False},
     },
     {
-        "name": "get_submission_readiness",
-        "description": "Get repository package readiness, file counts, bytes, and unmapped SDRF rows.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {"project_id": {"type": "string"}},
-            "required": ["project_id"],
-            "additionalProperties": False,
-        },
-        "annotations": {"readOnlyHint": True, "openWorldHint": False},
-    },
-    {
-        "name": "generate_project_sdrf",
-        "description": "Replace project SDRF metadata from current runs and extracted metadata. Requires write mode and explicit confirmation.",
+        "name": "set_run_values",
+        "description": "Set what is known about runs, so people and agents can find them. Your values win over the published ones and over the file's own, which stay stored. Only named values change, and an empty text removes a value that was set before. Requires write mode and explicit confirmation.",
         "inputSchema": {
             "type": "object",
             "properties": {
-                "project_id": {"type": "string"},
+                "run_ids": {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 1000},
+                "values": RUN_VALUES,
+                "dataset": DATASET,
                 "confirm": {"type": "boolean"},
             },
-            "required": ["project_id", "confirm"],
-            "additionalProperties": False,
-        },
-        "annotations": {
-            "readOnlyHint": False,
-            "destructiveHint": True,
-            "idempotentHint": False,
-            "openWorldHint": False,
-        },
-    },
-    {
-        "name": "validate_project_sdrf",
-        "description": "Validate a project SDRF document, optionally with ontology checks. Requires write mode and explicit confirmation.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "project_id": {"type": "string"},
-                "ontology": {"type": "boolean", "default": False},
-                "confirm": {"type": "boolean"},
-            },
-            "required": ["project_id", "confirm"],
+            "required": ["run_ids", "confirm"],
             "additionalProperties": False,
         },
         "annotations": {
@@ -272,14 +247,14 @@ TOOLS = [
     },
     {
         "name": "search_runs",
-        "description": "Find runs. Every word in query must match a name, filename, library path, instrument, method, SDRF value (organism, tissue, disease, label), exact run or artifact ID, or full SHA-256 (optionally prefixed sha256:). Returns items, total, and next_offset. Follow next_offset until null to enumerate all matches.",
+        "description": "Find runs. Every word in query must match a name, filename, library path, dataset, instrument, method, known value (sample, organism, tissue, disease, label), exact run or artifact ID, or full SHA-256 (optionally prefixed sha256:). Returns items, total, and next_offset. Follow next_offset until null to enumerate all matches.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "query": {"type": "string"},
                 "project_id": {"type": "string"},
                 "experiment_id": {"type": "string"},
-                "sample_id": {"type": "string"},
+                "dataset": {"type": "string", "description": "Dataset ID, such as PXD000001"},
                 "instrument": {"type": "string", "description": "Instrument model or a part of it, such as timsTOF"},
                 "method": {"type": "string", "description": "Acquisition method: DDA, DIA, PRM or SRM"},
                 "acquired_after": {"type": "string", "format": "date", "description": "First acquisition day, YYYY-MM-DD"},
@@ -293,7 +268,7 @@ TOOLS = [
     },
     {
         "name": "get_run",
-        "description": "Get metadata and status for one run.",
+        "description": "Get everything known about one run. Each entry in values names its source: given by a person or agent, published with the dataset, or read from the file.",
         "inputSchema": {
             "type": "object",
             "properties": {"run_id": {"type": "string"}},
@@ -445,6 +420,8 @@ TOOLS = [
                 "run_name": {"type": "string", "maxLength": 255, "description": "Defaults to the file name without its extension"},
                 "expected_bytes": {"type": "integer", "minimum": 0},
                 "expected_files": {"type": "integer", "minimum": 1},
+                "values": RUN_VALUES,
+                "dataset": DATASET,
                 "confirm": {"type": "boolean"},
             },
             "required": ["path", "experiment_id", "expected_bytes", "confirm"],

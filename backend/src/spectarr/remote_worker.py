@@ -13,12 +13,13 @@ from uuid import UUID, uuid5
 import httpx
 from sqlalchemy import and_, or_, select
 
-from . import pride, remote_sdrf
+from . import pride
 from .api import create_artifact_record, infer_format
 from .config import get_settings
 from .database import SessionLocal
+from .datasets import set_dataset
 from .locking import file_lock, maintenance_lock
-from .models import Artifact, ArtifactRole, RemoteImport, Run, RunSample, Sample, utcnow
+from .models import Artifact, ArtifactRole, RemoteImport, Run, utcnow
 from .pipeline import schedule_source_pipeline
 from .remote_capacity import CapacityBusy, item_lock, reserve, release
 from .remote_settings import download_settings
@@ -154,20 +155,14 @@ def register(item, path, storage, stop):
                 checkpoint(item.id, stop)
                 run = session.get(Run, run_id)
                 if run is None:
-                    sample = session.scalar(select(Sample).where(Sample.experiment_id == item.experiment_id, Sample.name == item.sample_name))
-                    if sample is None and not item.source.get("sdrf"):
-                        sample = Sample(experiment_id=item.experiment_id, name=item.sample_name)
-                        session.add(sample)
-                        session.flush()
                     kind = infer_format(item.filename)
                     source_class = "open" if kind in {"mzML", "mzXML"} else "vendor" if kind == "RAW" else "spectrum_list"
-                    run = Run(id=run_id, experiment_id=item.experiment_id, sample_id=sample.id if sample and not item.source.get("sdrf") else None,
+                    run = Run(id=run_id, experiment_id=item.experiment_id,
                               name=item.run_name, source_class=source_class,
                               metadata_json={"repository": "PRIDE", "accession": item.accession})
                     session.add(run)
                     session.flush()
-                    if not item.source.get("sdrf"):
-                        session.add(RunSample(run_id=run_id, sample_id=sample.id))
+                    set_dataset(session, run, item.accession)
                 create_artifact_record(
                     session, storage=storage, run_id=run_id, stored=stored, filename=item.filename,
                     role=ArtifactRole.SOURCE, artifact_format=infer_format(item.filename),
@@ -178,8 +173,6 @@ def register(item, path, storage, stop):
                                    "repository_reported_bytes": item.source["byte_size"], "downloaded_bytes": item.byte_size,
                                    "dataset": item.source["dataset"], "retrieved_at": item.source["retrieved_at"]},
                 )
-            artifact = session.get(Artifact, artifact_id)
-            remote_sdrf.apply(session, artifact, item.source.get("sdrf"), storage)
             current = session.get(RemoteImport, item.id)
             current.run_id = run_id
             current.artifact_id = artifact_id

@@ -15,6 +15,7 @@ from .api import (
     SessionDep,
     SettingsDep,
     StorageDep,
+    checked_description,
     create_artifact_record,
     create_run,
     fetch_or_404,
@@ -42,6 +43,8 @@ class IncomingImport(BaseModel):
     path: str = Field(min_length=1, max_length=4096, description="File or vendor folder, relative to the incoming folder")
     experiment_id: str
     run_name: str | None = Field(default=None, min_length=1, max_length=255, description="Defaults to the file name without its extension")
+    dataset: str | None = Field(default=None, max_length=100, description="Where the file was published, for example PXD000001")
+    values: dict[str, str] = Field(default_factory=dict, description="What is known about the run, for example organism and tissue")
     format: str | None = Field(default=None, max_length=32)
     expected_bytes: int | None = Field(default=None, ge=0)
     expected_files: int | None = Field(default=None, ge=1)
@@ -75,6 +78,8 @@ def import_incoming(
     fetch_or_404(session, Experiment, payload.experiment_id)
     root = settings.incoming_folder.resolve()
     source = incoming_path(payload.path, root)
+    # Refuse a wrong value before a large file is read.
+    checked_description(payload.dataset, payload.values)
     key = idempotency_key or uuid4()
     artifact_id = import_record_id(request, key, "incoming")
     # Release the database while a large file is being read.
@@ -101,7 +106,10 @@ def import_incoming(
             except (OSError, ValueError) as error:
                 raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(error)) from error
             run = create_run(
-                RunCreate(experiment_id=payload.experiment_id, name=payload.run_name or default_run_name(source)),
+                RunCreate(
+                    experiment_id=payload.experiment_id, name=payload.run_name or default_run_name(source),
+                    dataset=payload.dataset, values=payload.values,
+                ),
                 request,
                 session,
                 storage,

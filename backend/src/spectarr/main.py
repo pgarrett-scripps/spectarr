@@ -14,6 +14,8 @@ from fastapi.responses import FileResponse, JSONResponse
 from . import __version__
 from .api import router
 from .backup_api import router as backup_router
+from .datasets import fetch_waiting
+from .datasets_api import router as datasets_router
 from .external_api import router as external_router
 from .incoming_api import router as incoming_router
 from .remote_api import router as remote_router
@@ -27,6 +29,7 @@ from .migrations import run_migrations
 from .spectrum_catalogs import queue_missing_indexes
 from .processing import ensure_builtin_profiles
 from .platform_api import auth_router, platform_router
+from .run_values import refresh_new_runs
 from .storage import LocalArtifactStorage
 from .locking import maintenance_lock
 from .library_publication import LibraryPublication
@@ -54,6 +57,7 @@ async def lifespan(_app: FastAPI):
         )
         LibraryPublication(storage).recover(session)
         if not settings.restore_mode:
+            refresh_new_runs(session)
             LibraryMaterializer(storage).refresh_run_summaries(session)
     with SessionLocal() as session:
         if settings.restore_mode:
@@ -99,14 +103,24 @@ async def lifespan(_app: FastAPI):
                 logging.getLogger(__name__).exception("Download worker failed")
             await asyncio.sleep(2)
 
+    async def dataset_loop():
+        while True:
+            try:
+                # One at a time, because PRIDE refuses many requests in a short time.
+                await to_thread.run_sync(fetch_waiting, storage)
+            except Exception:
+                logging.getLogger(__name__).exception("Dataset lookup failed")
+            await asyncio.sleep(5)
+
     download_tasks = [asyncio.create_task(download_loop(slot)) for slot in range(MAX_CONCURRENCY)] if not settings.restore_mode and settings.remote_imports_enabled else []
+    dataset_tasks = [asyncio.create_task(dataset_loop())] if download_tasks else []
     maintenance_task = asyncio.create_task(maintenance_loop())
     backup_task = asyncio.create_task(backup_loop()) if not settings.restore_mode else None
     try:
         yield
     finally:
         download_stop.set()
-        tasks = download_tasks + [maintenance_task] + ([backup_task] if backup_task else [])
+        tasks = download_tasks + dataset_tasks + [maintenance_task] + ([backup_task] if backup_task else [])
         for task in tasks:
             task.cancel()
         for task in tasks:
@@ -151,6 +165,7 @@ async def security_headers(request: Request, call_next):
 app.include_router(auth_router, prefix=settings.api_prefix)
 app.include_router(backup_router, prefix=settings.api_prefix)
 app.include_router(router, prefix=settings.api_prefix, dependencies=[Depends(require_request_access), Depends(guard_storage_mutation)])
+app.include_router(datasets_router, prefix=settings.api_prefix, dependencies=[Depends(require_request_access), Depends(guard_storage_mutation)])
 app.include_router(external_router, prefix=settings.api_prefix, dependencies=[Depends(require_request_access), Depends(guard_storage_mutation)])
 app.include_router(incoming_router, prefix=settings.api_prefix, dependencies=[Depends(require_request_access), Depends(guard_storage_mutation)])
 app.include_router(remote_router, prefix=settings.api_prefix, dependencies=[Depends(require_request_access), Depends(guard_storage_mutation)])

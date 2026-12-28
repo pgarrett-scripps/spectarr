@@ -46,7 +46,7 @@ def repository(monkeypatch):
 
 async def enqueue(client, hierarchy, **changes):
     payload = {'accession': 'PXD000001', 'experiment_id': hierarchy['experiment_id'],
-               'files': [{'file_id': 'file-1', 'run_name': 'remote run', 'sample_name': 'remote sample'}], **changes}
+               'files': [{'file_id': 'file-1', 'run_name': 'remote run'}], **changes}
     return await client.post('/api/v1/remote-imports', json=payload, headers={'Idempotency-Key': str(uuid4())})
 
 
@@ -77,7 +77,7 @@ async def test_lookup_enqueue_download_registration_and_idempotency(client, hier
     assert lookup.json()['free_bytes'] > 0
     key = {'Idempotency-Key': str(uuid4())}
     data = {'accession': 'PXD000001', 'experiment_id': hierarchy['experiment_id'],
-            'files': [{'file_id': 'file-1', 'run_name': 'download', 'sample_name': 'sample'}]}
+            'files': [{'file_id': 'file-1', 'run_name': 'download'}]}
     first = await client.post('/api/v1/remote-imports', json=data, headers=key)
     assert first.status_code == 202, first.text
     second = await client.post('/api/v1/remote-imports', json=data, headers=key)
@@ -92,7 +92,8 @@ async def test_lookup_enqueue_download_registration_and_idempotency(client, hier
         artifact = session.get(Artifact, complete.artifact_id)
         assert artifact.sha256 == hashlib.sha256(PAYLOAD).hexdigest()
         assert artifact.metadata_json['dataset']['doi'] == DATASET['doi']
-        assert len(artifact.run.sample_links) == 1
+        # The dataset is looked up on its own, and its SDRF rows describe the run.
+        assert artifact.run.dataset == 'PXD000001'
     downloaded = await client.get(f'/api/v1/artifacts/{complete.artifact_id}/download')
     assert downloaded.content == PAYLOAD
     listing = (await client.get('/api/v1/remote-imports')).json()
@@ -209,9 +210,9 @@ async def test_transient_retries_are_bounded_and_restore_is_inert(client, hierar
 async def test_input_validation_and_provider_errors(client, hierarchy, repository, monkeypatch):
     assert (await enqueue(client, hierarchy, accession='http://127.0.0.1/')).status_code == 422
     assert (await enqueue(client, hierarchy, files=[])).status_code == 422
-    assert (await enqueue(client, hierarchy, files=[{'file_id': 'missing', 'run_name': 'x', 'sample_name': 'x'}])).status_code == 422
-    assert (await enqueue(client, hierarchy, files=[{'file_id': 'file-1', 'run_name': ' ', 'sample_name': 'x'}])).status_code == 422
-    choice = {'file_id': 'file-1', 'run_name': 'x', 'sample_name': 'x'}
+    assert (await enqueue(client, hierarchy, files=[{'file_id': 'missing', 'run_name': 'x'}])).status_code == 422
+    assert (await enqueue(client, hierarchy, files=[{'file_id': 'file-1', 'run_name': ' '}])).status_code == 422
+    choice = {'file_id': 'file-1', 'run_name': 'x'}
     assert (await enqueue(client, hierarchy, files=[choice, choice])).status_code == 422
     def fail(value):
         raise httpx.ConnectError('unavailable')
@@ -309,7 +310,7 @@ async def test_parallel_slots_overlap_without_duplicate_transfers(client, hierar
     dataset = copy.deepcopy(DATASET)
     dataset['files'].append({**dataset['files'][0], 'id': 'file-2', 'filename': 'second.mgf', 'url': URL.replace('test.mgf', 'second.mgf')})
     monkeypatch.setattr(pride, 'lookup', lambda value: copy.deepcopy(dataset))
-    selections = [{'file_id': file['id'], 'run_name': file['filename'], 'sample_name': 'shared'} for file in dataset['files']]
+    selections = [{'file_id': file['id'], 'run_name': file['filename']} for file in dataset['files']]
     response = await enqueue(client, hierarchy, files=selections)
     assert response.status_code == 202
     barrier = threading.Barrier(2)
@@ -327,8 +328,7 @@ async def test_parallel_slots_overlap_without_duplicate_transfers(client, hierar
     assert all(row(item['id']).state == 'succeeded' for item in response.json())
     assert all(row(item['id']).reserved_bytes == 0 for item in response.json())
     with SessionLocal() as session:
-        from spectarr.models import Sample
-        assert session.scalar(select(func.count(Sample.id)).where(Sample.name == 'shared')) == 1
+        assert session.scalar(select(func.count(Run.id)).where(Run.dataset == 'PXD000001')) == len(selections)
 
 
 @pytest.mark.anyio
@@ -350,109 +350,6 @@ async def test_capacity_reservations_account_for_other_active_files(client, hier
     assert row(second.id).reserved_bytes == 171
     release(storage, second.id)
     assert row(second.id).reserved_bytes == 0
-
-
-@pytest.fixture
-def sdrf_repository(repository, monkeypatch):
-    columns = ['source name', 'assay name', 'comment[data file]', 'comment[label]', 'characteristics[organism]', 'factor value[treatment]']
-    rows = [
-        ['control', 'plex', 'test.mgf', 'TMT126', 'Homo sapiens', 'control'],
-        ['treated', 'plex', 'test.mgf', 'TMT127N', 'Homo sapiens', 'drug'],
-        ['control', 'second', 'second.mgf', 'label free sample', 'Homo sapiens', 'control'],
-        ['unselected', 'missing', 'missing.raw', 'label free sample', 'Homo sapiens', 'control'],
-    ]
-    from spectarr.sdrf import serialize_sdrf
-    content = serialize_sdrf(columns, rows)
-    dataset = copy.deepcopy(DATASET)
-    dataset['files'].append({**dataset['files'][0], 'id': 'file-2', 'filename': 'second.mgf', 'url': URL.replace('test.mgf', 'second.mgf')})
-    dataset['files'].append({'id': 'sdrf-1', 'filename': 'sdrf.tsv', 'byte_size': len(content), 'is_sdrf': True, 'supported': False,
-                             'url': URL.replace('test.mgf', 'sdrf.tsv'), 'checksum': None})
-    monkeypatch.setattr(pride, 'lookup', lambda value: copy.deepcopy(dataset))
-    requests = []
-    def handle(request):
-        requests.append(str(request.url))
-        data = content if request.url.path.endswith('sdrf.tsv') else PAYLOAD
-        return httpx.Response(200, stream=httpx.ByteStream(data), headers={'etag': '"v1"', 'content-length': str(len(data))})
-    monkeypatch.setattr(pride, 'client', lambda: httpx.Client(transport=httpx.MockTransport(handle)))
-    return dataset, content, requests
-
-
-@pytest.mark.anyio
-async def test_sdrf_parallel_import_appends_preserves_labels_and_recovers(client, hierarchy, sdrf_repository):
-    from concurrent.futures import ThreadPoolExecutor
-    from spectarr.models import SdrfDocument
-    existing = (await client.post(f'/api/v1/projects/{hierarchy["project_id"]}/sdrf/generate')).json()
-    preview = await client.get('/api/v1/repositories/pride/sdrf?accession=PXD000001&file_id=sdrf-1')
-    assert preview.status_code == 200, preview.text
-    plan = preview.json()
-    assert plan['mappings'] == {'file-1': [0, 1], 'file-2': [2]}
-    assert len(plan['warnings']) == 1
-    choices = [{'file_id': file_id, 'run_name': file_id, 'sample_name': 'unused placeholder'} for file_id in ['file-1', 'file-2']]
-    created = await enqueue(client, hierarchy, files=choices, sdrf_file_id='sdrf-1', sdrf_sha256=plan['sha256'])
-    assert created.status_code == 202, created.text
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        futures = [pool.submit(remote_worker.tick, None, slot) for slot in [0, 1]]
-        for future in futures:
-            future.result(timeout=15)
-    imports = [row(item['id']) for item in created.json()]
-    assert [item.state for item in imports] == ['succeeded', 'succeeded'], [item.error for item in imports]
-    with SessionLocal() as session:
-        document = session.scalar(select(SdrfDocument).where(SdrfDocument.project_id == hierarchy['project_id']))
-        assert len(document.rows) == len(existing['rows']) + 3
-        assert document.rows[0].values[:len(existing['columns'])] == existing['rows'][0]['values']
-        first = session.get(Artifact, next(item.artifact_id for item in imports if item.file_id == 'file-1'))
-        assert [(link.sample.name, link.label) for link in first.run.sample_links] == [('control', 'TMT126'), ('treated', 'TMT127N')]
-        assert first.metadata_json['sdrf_import']['source_rows'] == [2, 3]
-        assert first.run.sample_id is None
-        assert first.run.sample_links[1].metadata_json['factor value[treatment]'] == 'drug'
-        current = session.get(RemoteImport, imports[0].id)
-        current.state = 'registering'
-        current.artifact_id = None
-        session.commit()
-    requests_before = len(sdrf_repository[2])
-    remote_worker.tick()
-    assert row(imports[0].id).state == 'succeeded'
-    assert len(sdrf_repository[2]) == requests_before
-    document = (await client.get(f'/api/v1/projects/{hierarchy["project_id"]}/sdrf')).json()
-    assert len(document['rows']) == len(existing['rows']) + 3
-
-
-@pytest.mark.anyio
-async def test_sdrf_preview_hash_and_subset_enforced(client, hierarchy, sdrf_repository):
-    plan = (await client.get('/api/v1/repositories/pride/sdrf?accession=PXD000001&file_id=sdrf-1')).json()
-    assert (await enqueue(client, hierarchy, sdrf_file_id='sdrf-1')).status_code == 422
-    assert (await enqueue(client, hierarchy, sdrf_file_id='sdrf-1', sdrf_sha256='0' * 64)).status_code == 409
-    imported = await enqueue(client, hierarchy, sdrf_file_id='sdrf-1', sdrf_sha256=plan['sha256'])
-    remote_worker.tick()
-    result = row(imported.json()[0]['id'])
-    assert result.state == 'succeeded', result.error
-    doc = (await client.get(f'/api/v1/projects/{hierarchy["project_id"]}/sdrf')).json()
-    assert len(doc['rows']) == 2
-    assert all(entry['run_id'] == result.run_id for entry in doc['rows'])
-    assert (await client.get('/api/v1/repositories/pride/sdrf?accession=PXD000001&file_id=file-1')).status_code == 422
-
-
-@pytest.mark.anyio
-async def test_sdrf_network_failure_does_not_prevent_plain_import(client, hierarchy, sdrf_repository, monkeypatch):
-    monkeypatch.setattr(pride, 'client', lambda: httpx.Client(transport=httpx.MockTransport(lambda request: httpx.Response(503))))
-    response = await client.get('/api/v1/repositories/pride/sdrf?accession=PXD000001&file_id=sdrf-1')
-    assert response.status_code == 502
-    assert (await enqueue(client, hierarchy)).status_code == 202
-
-
-@pytest.mark.anyio
-async def test_sdrf_rejects_malformed_and_ambiguous_mapping(client, hierarchy, sdrf_repository, monkeypatch):
-    from spectarr import remote_sdrf
-    dataset, _, _ = sdrf_repository
-    contents = [b'source name\nexample\n', b'source name\tcomment[data file]\nx\n']
-    for content in contents:
-        monkeypatch.setattr(pride, 'client', lambda: httpx.Client(transport=httpx.MockTransport(lambda request: httpx.Response(200, content=content))))
-        assert (await client.get('/api/v1/repositories/pride/sdrf?accession=PXD000001&file_id=sdrf-1')).status_code == 422
-    content = b'source name\tcomment[data file]\nexample\ttest.mgf\n'
-    dataset['files'].append({**dataset['files'][0], 'id': 'duplicate'})
-    result = remote_sdrf.preview(dataset, 'sdrf-1')
-    assert result['mappings'] == {}
-    assert result['warnings']
 
 
 @pytest.mark.anyio

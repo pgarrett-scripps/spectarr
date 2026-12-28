@@ -53,12 +53,11 @@ async def test_recipes_default_to_rawbridge_and_reach_the_job_snapshot(client, h
 
 def test_stored_recipes_move_to_rawbridge(tmp_path):
     url = f"sqlite:///{tmp_path / 'spectarr.db'}"
-    upgrade_database(url)
     config = Config()
     config.set_main_option("script_location", str(migration_root() / "alembic"))
     config.set_main_option("sqlalchemy.url", url)
     engine = create_engine(url)
-    command.downgrade(config, "0014")
+    command.upgrade(config, "0014")
     stored = {
         "old": ("msconvert", "3.0.1", {"filters": [{"kind": "ms_level", "levels": [2]}], "compression": "zlib"}),
         "native": ("msconvert-rs", None, {"stored_centroids": True, "timeout_seconds": 30, "indexed": True}),

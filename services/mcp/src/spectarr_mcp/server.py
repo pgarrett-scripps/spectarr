@@ -77,13 +77,10 @@ class SpectarrMcpServer:
         segments = [unquote(segment) for segment in ([parsed.netloc] + parsed.path.split("/")) if segment]
         if len(segments) == 2 and segments[0] == "projects":
             value = self.api.get(f"/api/v1/projects/{self._identifier(segments[1])}")
-        elif len(segments) == 3 and segments[0] == "projects" and segments[2] in {"library", "manifest", "sdrf"}:
+        elif len(segments) == 3 and segments[0] == "projects" and segments[2] in {"library", "manifest"}:
             value = self.api.get(
                 f"/api/v1/projects/{self._identifier(segments[1])}/{segments[2]}"
             )
-        elif len(segments) == 3 and segments[0] == "projects" and segments[2] == "submission":
-            project_id = self._identifier(segments[1])
-            value = self.api.get(f"/api/v1/projects/{project_id}/submission/preview")
         elif len(segments) == 2 and segments[0] == "runs":
             value = self.api.get(f"/api/v1/runs/{self._identifier(segments[1])}")
         elif len(segments) == 3 and segments[0] == "runs" and segments[2] == "artifacts":
@@ -145,26 +142,16 @@ class SpectarrMcpServer:
         elif name == "resolve_artifact":
             artifact_id = self._required_id(arguments, "artifact_id")
             value = self.api.get(f"/api/v1/artifacts/{artifact_id}/access")
-        elif name == "get_project_sdrf":
-            project_id = self._required_id(arguments, "project_id")
-            value = self.api.get(f"/api/v1/projects/{project_id}/sdrf")
-        elif name == "get_submission_readiness":
-            project_id = self._required_id(arguments, "project_id")
-            value = self.api.get(f"/api/v1/projects/{project_id}/submission/preview")
-        elif name == "generate_project_sdrf":
+        elif name == "list_datasets":
+            value = self.api.get("/api/v1/datasets")
+        elif name == "get_sdrf":
+            value = self.api.post("/api/v1/runs/sdrf", {"run_ids": self._id_list(arguments, "run_ids", 1000)})
+        elif name == "set_run_values":
             self._require_write(arguments)
-            project_id = self._required_id(arguments, "project_id")
-            value = self.api.post(f"/api/v1/projects/{project_id}/sdrf/generate", {})
-        elif name == "validate_project_sdrf":
-            self._require_write(arguments)
-            project_id = self._required_id(arguments, "project_id")
-            ontology = arguments.get("ontology", False)
-            if not isinstance(ontology, bool):
-                raise ValueError("ontology must be a boolean")
-            value = self.api.post(
-                f"/api/v1/projects/{project_id}/sdrf/validate",
-                {"ontology": ontology},
-            )
+            description = self._description(arguments)
+            if not description:
+                raise ValueError("Give values or a dataset")
+            value = self.api.patch("/api/v1/runs/values", {"run_ids": self._id_list(arguments, "run_ids", 1000), **description})
         elif name == "list_processing_profiles":
             value = self.api.get("/api/v1/recipes")
         elif name == "list_processing_batches":
@@ -201,10 +188,10 @@ class SpectarrMcpServer:
             }
             if query["query"] is not None and not isinstance(query["query"], str):
                 raise ValueError("query must be a string")
-            for key in ("project_id", "experiment_id", "sample_id"):
+            for key in ("project_id", "experiment_id"):
                 if key in arguments:
                     query[key] = self._required_id(arguments, key)
-            for key in ("instrument", "method", "acquired_after", "acquired_before"):
+            for key in ("dataset", "instrument", "method", "acquired_after", "acquired_before"):
                 if key in arguments:
                     query[key] = self._plain_string(arguments[key], key, 255)
             value = self.api.get("/api/v1/runs", query)
@@ -266,6 +253,7 @@ class SpectarrMcpServer:
                 payload["expected_files"] = self._integer(arguments["expected_files"], "expected_files", 1)
             if "run_name" in arguments:
                 payload["run_name"] = self._plain_string(arguments["run_name"], "run_name", 255)
+            payload.update(self._description(arguments))
             value = self.api.post("/api/v1/incoming/import", payload)
         elif name == "retry_job":
             self._require_write(arguments)
@@ -313,6 +301,15 @@ class SpectarrMcpServer:
             raise PermissionError("MCP write tools are disabled on this server")
         if arguments.get("confirm") is not True:
             raise PermissionError("This write tool requires confirm=true")
+
+    @staticmethod
+    def _description(arguments: dict[str, Any]) -> dict[str, Any]:
+        values = arguments.get("values", {})
+        if not isinstance(values, dict) or not all(isinstance(value, str) for value in values.values()):
+            raise ValueError("values must be an object with text values")
+        if not isinstance(arguments.get("dataset", ""), str):
+            raise ValueError("dataset must be a string")
+        return {key: arguments[key] for key in ("values", "dataset") if key in arguments}
 
     @classmethod
     def _required_id(cls, arguments: dict[str, Any], key: str) -> str:

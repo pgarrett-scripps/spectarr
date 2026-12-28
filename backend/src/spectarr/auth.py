@@ -29,7 +29,6 @@ from .models import (
     Project,
     ProjectMembership,
     Run,
-    Sample,
     TokenKind,
     UploadSession,
     User,
@@ -193,7 +192,6 @@ def visibility(principal: Principal, model, *, write: bool = False):
     filters = {
         Project: Project.id.in_(projects),
         Experiment: Experiment.project_id.in_(projects),
-        Sample: Sample.experiment_id.in_(experiments),
         Run: Run.experiment_id.in_(experiments),
         Artifact: Artifact.run_id.in_(runs),
         Job: Job.input_artifact_id.in_(artifacts),
@@ -338,9 +336,6 @@ def project_id_for_request(session: Session, request: Request) -> str | None:
     if experiment_id := parameters.get("experiment_id"):
         experiment = session.get(Experiment, experiment_id)
         return experiment.project_id if experiment else None
-    if sample_id := parameters.get("sample_id"):
-        sample = session.get(Sample, sample_id)
-        return sample.experiment.project_id if sample else None
     if run_id := parameters.get("run_id"):
         run = session.get(Run, run_id)
         return run.experiment.project_id if run else None

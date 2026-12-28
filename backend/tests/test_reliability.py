@@ -86,7 +86,7 @@ async def test_run_search_and_pagination_cover_older_projects_and_literal_search
     assert first['total'] == second['total'] == 111
     assert first['next_offset'] == 50
     assert not {r['id'] for r in first['items']} & {r['id'] for r in second['items']}
-    for params in [{'project_id': hierarchy['project_id']}, {'query': 'HeLa'}, {'query': '_100%'}]:
+    for params in [{'project_id': hierarchy['project_id']}, {'query': 'Proteomics'}, {'query': '_100%'}]:
         page = (await client.get('/api/v1/runs', params={'page': 'true', **params})).json()
         assert [run['id'] for run in page['items']] == [hierarchy['run_id']]
         assert page['total'] == 1
@@ -375,7 +375,7 @@ async def test_run_page_loads_related_data_with_bounded_query_count(client, hier
 
     with SessionLocal() as session:
         for index in range(60):
-            run = Run(experiment_id=hierarchy['experiment_id'], sample_id=hierarchy['sample_id'], name=f'Catalog {index}')
+            run = Run(experiment_id=hierarchy['experiment_id'], name=f'Catalog {index}')
             artifact = Artifact(run=run, role=ArtifactRole.SOURCE, state=ArtifactState.READY,
                 format='RAW', original_filename=f'{index}.raw', storage_key=f'catalog-{index}', byte_size=0, sha256='0' * 64)
             session.add(Job(kind='extract_metadata', input_artifact=artifact))

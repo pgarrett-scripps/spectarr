@@ -54,7 +54,8 @@ def absent() -> ApiError:
 class FindTests(unittest.TestCase):
     def test_sends_filters_and_prints_run_ids(self) -> None:
         run = {
-            "id": "r1", "name": "plasma-01", "projectName": "Plasma", "experimentName": "Pilot", "sampleName": "S1",
+            "id": "r1", "name": "plasma-01", "projectName": "Plasma", "experimentName": "Pilot",
+            "dataset": "PXD000001", "about": {"organism": "Homo sapiens", "tissue": "plasma", "instrument": "timsTOF Pro"},
             "instrument": "timsTOF Pro", "acquisitionMethod": "DIA", "acquiredAt": "2026-02-01T08:00:00",
             "artifacts": [
                 {"role": "source", "original_filename": "plasma-01.d", "byte_size": 7},
@@ -69,13 +70,49 @@ class FindTests(unittest.TestCase):
             self.assertEqual(transfer.find(client, transfer.build_parser().parse_args(["find", "--json"])), 0)
         requests.assert_any_call("runs", query="plasma human", method="DIA", acquired_after="2026-01-01", project_id="p1")
         text, line = output.getvalue().splitlines()
-        self.assertEqual(text, "r1  2026-02-01  DIA  timsTOF Pro  Plasma  plasma-01")
+        self.assertEqual(text, "r1  2026-02-01  DIA  timsTOF Pro  Homo sapiens, plasma  Plasma  plasma-01")
         self.assertEqual(json.loads(line)["files"], ["plasma-01.d"])
         self.assertEqual(json.loads(line)["bytes"], 7)
 
     def test_unknown_project_is_an_error(self) -> None:
         with self.assertRaisesRegex(transfer.TransferError, "Projects: Plasma"):
             transfer.find(FakeClient(), transfer.build_parser().parse_args(["find", "--project", "nope"]))
+
+
+class DescribeTests(unittest.TestCase):
+    def run_command(self, client, *words):
+        arguments = transfer.build_parser().parse_args(words)
+        output, notes = io.StringIO(), io.StringIO()
+        with redirect_stdout(output), redirect_stderr(notes):
+            code = {"set": transfer.set_values, "sdrf": transfer.sdrf}[words[0]](client, arguments)
+        return code, output.getvalue(), notes.getvalue()
+
+    def test_sets_values_on_matching_runs(self) -> None:
+        client = FakeClient(found={"runs": [{"id": "r1", "name": "a", "projectName": "Plasma"}, {"id": "r2", "name": "b", "projectName": "Plasma"}]})
+        with patch.object(client, "patch", create=True) as patched, patch.object(client, "all", wraps=client.all) as requests:
+            code, text, _ = self.run_command(client, "set", "tissue=colon", "--project", "plasma", "--dry-run")
+            self.assertEqual((code, text), (0, "r1  Plasma  a\nr2  Plasma  b\n"))
+            patched.assert_not_called()
+            self.run_command(client, "set", "dataset=PXD000001", "factor value[dose]=a=b", "donor=", "--query", "colon FAIMS")
+            requests.assert_called_with("runs", query="colon FAIMS")
+        patched.assert_called_once_with("runs/values", {
+            "run_ids": ["r1", "r2"], "values": {"factor value[dose]": "a=b", "donor": ""}, "dataset": "PXD000001",
+        })
+
+    def test_never_sets_values_on_everything(self) -> None:
+        for words in (["tissue=colon"], ["tissue=colon", "--run", "r1", "--query", "x"], ["tissue", "--run", "r1"]):
+            with self.assertRaises(transfer.TransferError):
+                self.run_command(FakeClient(), "set", *words)
+
+    def test_writes_sdrf_and_says_what_is_missing(self) -> None:
+        client = FakeClient(found={"runs": [{"id": "r1"}]})
+        result = {"content": "source name\nS1\n", "runs": 1, "rows": 1, "valid": False, "missing": [{"name": "organism", "rows": 1}],
+                  "messages": [{"severity": "error", "message": "wrong"}, {"severity": "warning", "message": "minor"}]}
+        with patch.object(client, "post", return_value=result) as posted:
+            code, text, notes = self.run_command(client, "sdrf", "colon")
+        posted.assert_called_once_with("runs/sdrf", {"run_ids": ["r1"]})
+        self.assertEqual((code, text), (0, result["content"]))
+        self.assertEqual(notes, "Missing in 1 of 1 rows: organism\nError: wrong\n1 runs, not valid yet SDRF\n")
 
 
 class TransferTests(unittest.TestCase):
@@ -85,7 +122,7 @@ class TransferTests(unittest.TestCase):
         self.root = Path(folder.name).resolve()
 
     def push(self, client, *paths, **options):
-        arguments = Namespace(paths=list(paths), project="plasma", experiment="pilot", create=False, json=True, quiet=True)
+        arguments = Namespace(paths=list(paths), project="plasma", experiment="pilot", create=False, json=True, quiet=True, set=[])
         vars(arguments).update(options)
         output = io.StringIO()
         with patch.object(transfer, "run_rsync") as rsync, redirect_stdout(output), redirect_stderr(io.StringIO()):

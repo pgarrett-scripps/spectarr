@@ -37,18 +37,11 @@ def create_imported_run(
         {"project_id": project_id, "name": label},
         token,
     )
-    sample = smoke_test.json_call(
-        "POST",
-        "/samples",
-        {"experiment_id": experiment["id"], "name": f"{label} sample"},
-        token,
-    )
     run = smoke_test.json_call(
         "POST",
         "/runs",
         {
             "experiment_id": experiment["id"],
-            "sample_id": sample["id"],
             "name": label,
             "source_class": "vendor",
         },
@@ -274,7 +267,6 @@ def main() -> int:
     if open_run is None:
         open_run = smoke_test.json_call("POST", "/runs", {
             "experiment_id": runs["thermo"]["experiment_id"],
-            "sample_id": runs["thermo"]["sample_id"],
             "name": "Open-format source acceptance", "source_class": "open",
         }, token)
         with tempfile.TemporaryDirectory(prefix="spectarr-open-source-") as temporary:

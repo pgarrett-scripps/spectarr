@@ -38,7 +38,7 @@ class LocalArtifactStorage:
         library_root: Path | None = None,
         link_mode: str = "auto",
         project_template: str = "{project_name}__{project_id:8}",
-        filename_template: str = "{run_name}__{sample_name}__{run_id:8}{extension}",
+        filename_template: str = "{run_name}__{run_id:8}{extension}",
     ):
         self.root = root.resolve()
         self.internal = self.root / ".spectarr"

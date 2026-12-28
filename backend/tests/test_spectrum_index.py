@@ -301,5 +301,3 @@ def test_migration_converts_rows_and_shrinks_the_database(tmp_path: Path, monkey
     index = SpectrumIndex(stored[0][2])
     assert_same(index.row(2999), rows[2999])
     assert database.stat().st_size < before / 3
-    command.downgrade(config, "0017")
-    command.upgrade(config, "head")

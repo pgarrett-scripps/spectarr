@@ -25,7 +25,7 @@ class Settings(BaseSettings):
     library_root: Path | None = None
     library_link_mode: str = "auto"
     library_project_template: str = "{project_name}__{project_id:8}"
-    library_filename_template: str = "{run_name}__{sample_name}__{run_id:8}{extension}"
+    library_filename_template: str = "{run_name}__{run_id:8}{extension}"
     import_roots: list[Path] = []
     incoming_root: Path | None = None
     rsync_incoming: str | None = None

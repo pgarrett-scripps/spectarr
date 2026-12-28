@@ -121,9 +121,6 @@ class Project(TimestampMixin, Base):
         back_populates="project", cascade="all, delete-orphan"
     )
     automation_rules: Mapped[list[AutomationRule]] = relationship(back_populates="project")
-    sdrf_document: Mapped[SdrfDocument | None] = relationship(
-        back_populates="project", cascade="all, delete-orphan", uselist=False
-    )
 
 
 class Experiment(TimestampMixin, Base):
@@ -137,23 +134,7 @@ class Experiment(TimestampMixin, Base):
     intake_agent_id: Mapped[str | None] = mapped_column(String(36), unique=True, index=True)
 
     project: Mapped[Project] = relationship(back_populates="experiments")
-    samples: Mapped[list[Sample]] = relationship(back_populates="experiment", cascade="all, delete-orphan")
     runs: Mapped[list[Run]] = relationship(back_populates="experiment")
-
-
-class Sample(TimestampMixin, Base):
-    __tablename__ = "samples"
-    __table_args__ = (UniqueConstraint("experiment_id", "name", name="uq_sample_experiment_name"),)
-
-    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
-    experiment_id: Mapped[str] = mapped_column(ForeignKey("experiments.id", ondelete="CASCADE"), index=True)
-    name: Mapped[str] = mapped_column(String(255), nullable=False)
-    description: Mapped[str | None] = mapped_column(Text)
-    metadata_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
-
-    experiment: Mapped[Experiment] = relationship(back_populates="samples")
-    runs: Mapped[list[Run]] = relationship(back_populates="sample")
-    run_links: Mapped[list[RunSample]] = relationship(back_populates="sample", cascade="all, delete-orphan")
 
 
 class Instrument(TimestampMixin, Base):
@@ -176,12 +157,18 @@ class Run(TimestampMixin, Base):
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
     experiment_id: Mapped[str] = mapped_column(ForeignKey("experiments.id", ondelete="RESTRICT"), index=True)
-    sample_id: Mapped[str | None] = mapped_column(ForeignKey("samples.id", ondelete="SET NULL"), index=True)
     instrument_id: Mapped[str | None] = mapped_column(ForeignKey("instruments.id", ondelete="SET NULL"), index=True)
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     source_class: Mapped[SourceClass] = mapped_column(String(32), default=SourceClass.UNKNOWN, nullable=False)
+    dataset: Mapped[str | None] = mapped_column(String(100), index=True)
+    # What people and agents set, by SDRF column.
+    given: Mapped[dict[str, str]] = mapped_column(JSON, default=dict, server_default="{}", nullable=False)
+    # The rows about this run in the SDRF file of its dataset.
+    published: Mapped[dict[str, Any] | None] = mapped_column(JSON(none_as_null=True))
+    # Written by run_values.refresh_run from the values above and the original file.
     acquired_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    # Written by run_facts from the SDRF values and the original file.
+    about: Mapped[dict[str, str] | None] = mapped_column(JSON(none_as_null=True))
+    search_text: Mapped[str | None] = mapped_column(Text)
     instrument_model: Mapped[str | None] = mapped_column(String(255), index=True)
     acquisition_method: Mapped[str | None] = mapped_column(String(100), index=True)
     metadata_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
@@ -190,76 +177,42 @@ class Run(TimestampMixin, Base):
     )
 
     experiment: Mapped[Experiment] = relationship(back_populates="runs")
-    sample: Mapped[Sample | None] = relationship(back_populates="runs")
-    sample_links: Mapped[list[RunSample]] = relationship(
-        back_populates="run", cascade="all, delete-orphan", order_by="RunSample.position"
-    )
-    samples: Mapped[list[Sample]] = relationship(
-        secondary="run_samples", viewonly=True, overlaps="run_links,sample,run"
-    )
     instrument: Mapped[Instrument | None] = relationship(back_populates="runs")
     artifacts: Mapped[list[Artifact]] = relationship(back_populates="run", cascade="all, delete-orphan")
     annotations: Mapped[list[RunAnnotation]] = relationship(back_populates="run", cascade="all, delete-orphan")
 
 
-class RunSample(TimestampMixin, Base):
-    __tablename__ = "run_samples"
-    __table_args__ = (
-        UniqueConstraint("run_id", "sample_id", "label", name="uq_run_sample_label"),
-        Index("ix_run_samples_run_position", "run_id", "position"),
-    )
+class Dataset(TimestampMixin, Base):
+    """Where runs were published, for example PXD000001."""
 
-    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
-    run_id: Mapped[str] = mapped_column(ForeignKey("runs.id", ondelete="CASCADE"), index=True)
-    sample_id: Mapped[str] = mapped_column(ForeignKey("samples.id", ondelete="CASCADE"), index=True)
-    position: Mapped[int] = mapped_column(default=0, nullable=False)
-    label: Mapped[str] = mapped_column(String(255), default="label free sample", nullable=False)
-    role: Mapped[str] = mapped_column(String(64), default="analyte", nullable=False)
-    metadata_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
+    __tablename__ = "datasets"
 
-    run: Mapped[Run] = relationship(back_populates="sample_links", overlaps="samples")
-    sample: Mapped[Sample] = relationship(back_populates="run_links", overlaps="samples")
+    id: Mapped[str] = mapped_column(String(100), primary_key=True)
+    title: Mapped[str | None] = mapped_column(Text)
+    # "auto", "none" or the ID of an SDRF file.
+    sdrf_choice: Mapped[str] = mapped_column(String(36), default="auto", nullable=False)
+    checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    error: Mapped[str | None] = mapped_column(Text)
+    retry: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
 
-
-class SdrfDocument(TimestampMixin, Base):
-    __tablename__ = "sdrf_documents"
-
-    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
-    project_id: Mapped[str] = mapped_column(
-        ForeignKey("projects.id", ondelete="CASCADE"), unique=True, index=True
-    )
-    specification_version: Mapped[str] = mapped_column(String(32), default="v1.1.0", nullable=False)
-    templates: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
-    columns: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
-    status: Mapped[str] = mapped_column(String(32), default="draft", nullable=False, index=True)
-    revision: Mapped[int] = mapped_column(default=1, nullable=False)
-    source_filename: Mapped[str | None] = mapped_column(String(1024))
-    content_sha256: Mapped[str | None] = mapped_column(String(64), index=True)
-    validation_engine: Mapped[str | None] = mapped_column(String(255))
-    validation_report: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
-
-    project: Mapped[Project] = relationship(back_populates="sdrf_document")
-    rows: Mapped[list[SdrfRow]] = relationship(
-        back_populates="document", cascade="all, delete-orphan", order_by="SdrfRow.position"
+    sdrf_files: Mapped[list[SdrfFile]] = relationship(
+        back_populates="dataset", cascade="all, delete-orphan", order_by="SdrfFile.filename"
     )
 
 
-class SdrfRow(TimestampMixin, Base):
-    __tablename__ = "sdrf_rows"
-    __table_args__ = (UniqueConstraint("document_id", "position", name="uq_sdrf_document_position"),)
+class SdrfFile(TimestampMixin, Base):
+    __tablename__ = "sdrf_files"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
-    document_id: Mapped[str] = mapped_column(ForeignKey("sdrf_documents.id", ondelete="CASCADE"), index=True)
-    position: Mapped[int] = mapped_column(nullable=False)
-    values: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
-    sample_id: Mapped[str | None] = mapped_column(ForeignKey("samples.id", ondelete="SET NULL"), index=True)
-    run_id: Mapped[str | None] = mapped_column(ForeignKey("runs.id", ondelete="SET NULL"), index=True)
-    artifact_id: Mapped[str | None] = mapped_column(ForeignKey("artifacts.id", ondelete="SET NULL"), index=True)
+    dataset_id: Mapped[str] = mapped_column(ForeignKey("datasets.id", ondelete="CASCADE"), index=True)
+    filename: Mapped[str] = mapped_column(String(1024), nullable=False)
+    # Empty for a file that someone uploaded.
+    url: Mapped[str | None] = mapped_column(String(2048))
+    columns: Mapped[list[str]] = mapped_column(JSON, nullable=False)
+    rows: Mapped[list[list[str]]] = mapped_column(JSON, nullable=False, deferred=True)
+    matched_runs: Mapped[int] = mapped_column(default=0, nullable=False)
 
-    document: Mapped[SdrfDocument] = relationship(back_populates="rows")
-    sample: Mapped[Sample | None] = relationship()
-    run: Mapped[Run | None] = relationship()
-    artifact: Mapped[Artifact | None] = relationship()
+    dataset: Mapped[Dataset] = relationship(back_populates="sdrf_files")
 
 
 class RunAnnotation(TimestampMixin, Base):
@@ -721,7 +674,6 @@ class RemoteImport(TimestampMixin, Base):
     file_id: Mapped[str] = mapped_column(String(255))
     filename: Mapped[str] = mapped_column(String(1024))
     run_name: Mapped[str] = mapped_column(String(255))
-    sample_name: Mapped[str] = mapped_column(String(255))
     source: Mapped[dict[str, Any]] = mapped_column(JSON)
     state: Mapped[str] = mapped_column(String(32), default="queued", index=True)
     byte_size: Mapped[int] = mapped_column(nullable=False)

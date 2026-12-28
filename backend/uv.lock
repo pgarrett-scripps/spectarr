@@ -1,5 +1,5 @@
 version = 1
-revision = 5
+revision = 3
 requires-python = ">=3.12"
 resolution-markers = [
     "python_full_version >= '3.15' and sys_platform == 'win32'",
@@ -1553,7 +1553,7 @@ wheels = [
 
 [[package]]
 name = "sdrf-pipelines"
-version = "0.1.6"
+version = "2.0.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "click" },
@@ -1563,9 +1563,9 @@ dependencies = [
     { name = "pydantic" },
     { name = "pyyaml" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/5d/f5/f33a35b4e6904d43518c6a0a62a7fbd5c2cb79e93e9388e789d037e08e14/sdrf_pipelines-0.1.6.tar.gz", hash = "sha256:30fb8053e5ee206a40d6d1685204aa9224262d627773c2f9fb7a5cb04a131173", size = 36667655, upload-time = "2026-07-30T07:16:38.23Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/cd/2b/66a89f5e257d6a81974c281bd056ef6e872b0b555d04b36766bb229a3765/sdrf_pipelines-2.0.0.tar.gz", hash = "sha256:b48297b8df8b3c14ea8e37891aa26af5a81b80cccaf15da29ef307e793ff6de6", size = 36741432, upload-time = "2026-12-11T15:19:02.028Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/45/fb/25ac2422483d8b16157ecf530282b4945057719e81e15f8ec9458fa864a9/sdrf_pipelines-0.1.6-py3-none-any.whl", hash = "sha256:dfe051f976ad5a07233df84ace8b274245c142ad2bd33965d894581066b6e2bf", size = 602049, upload-time = "2026-07-30T07:16:36.055Z" },
+    { url = "https://files.pythonhosted.org/packages/ad/04/72374e2e22cb99cf2abdfb17d7e7614f866b0ee0c54d08122c46741b174f/sdrf_pipelines-2.0.0-py3-none-any.whl", hash = "sha256:6095ab94e7c9f1328f4691088ed12f75184ecab888f14565969825a43222bc5d", size = 659060, upload-time = "2026-12-11T15:18:58.938Z" },
 ]
 
 [package.optional-dependencies]
@@ -1628,7 +1628,7 @@ requires-dist = [
     { name = "pytest-xdist", marker = "extra == 'dev'", specifier = ">=3.8,<4" },
     { name = "python-multipart", specifier = ">=0.0.32,<1" },
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.12,<1" },
-    { name = "sdrf-pipelines", extras = ["ontology"], marker = "extra == 'sdrf'", specifier = ">=0.1.5,<0.2" },
+    { name = "sdrf-pipelines", extras = ["ontology"], marker = "extra == 'sdrf'", specifier = ">=2.0,<3" },
     { name = "sqlalchemy", specifier = ">=2.1.1,<2.2" },
     { name = "starlette", specifier = ">=1.3.1,<2" },
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.30,<1" },

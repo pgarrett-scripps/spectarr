@@ -23,18 +23,11 @@ def create_run(index: int, project_id: str, token: str | None) -> dict[str, str]
         {"project_id": project_id, "name": f"Concurrent experiment {suffix}"},
         token,
     )
-    sample = smoke_test.json_call(
-        "POST",
-        "/samples",
-        {"experiment_id": experiment["id"], "name": f"Concurrent sample {suffix}"},
-        token,
-    )
     run = smoke_test.json_call(
         "POST",
         "/runs",
         {
             "experiment_id": experiment["id"],
-            "sample_id": sample["id"],
             "name": f"concurrent-run-{suffix}",
             "source_class": "open",
         },

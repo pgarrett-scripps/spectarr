@@ -4,7 +4,7 @@ from sqlalchemy.orm import raiseload
 
 from spectarr.api import project_views
 from spectarr.database import SessionLocal, engine
-from spectarr.models import Artifact, Experiment, Project, Run, SdrfDocument, SdrfRow
+from spectarr.models import Artifact, Experiment, Project, Run
 
 
 @pytest.mark.anyio
@@ -59,9 +59,6 @@ def test_project_summaries_use_bounded_queries_without_loading_library_objects()
                     original_filename=f"{index}-{size}.mzML", storage_key=f"{index}-{size}",
                     byte_size=size, sha256="a" * 64,
                 ))
-        document = SdrfDocument(project=project, revision=3, source_filename="samples.tsv")
-        session.add(document)
-        session.add_all([SdrfRow(document=document, position=index, values=["sample"]) for index in range(20)])
         session.commit()
 
     queries = []
@@ -78,12 +75,8 @@ def test_project_summaries_use_bounded_queries_without_loading_library_objects()
     finally:
         event.remove(engine, "before_cursor_execute", record_query)
 
-    assert len(queries) == 4
+    assert len(queries) == 3
     assert result[0]["runCount"] == 0
     assert result[0]["sizeBytes"] == 0
-    assert result[0]["sdrf"] is None
     assert result[1]["runCount"] == 100
     assert result[1]["sizeBytes"] == 3000
-    assert result[1]["sdrf"] == {
-        "status": "draft", "revision": 3, "row_count": 20, "source_filename": "samples.tsv",
-    }

@@ -33,7 +33,7 @@ from .config import get_settings
 from .database import get_session
 from .extraction_summary import summarize_payload
 from .library import LibraryMaterializer
-from .run_facts import latest_method, measured_method, refresh_run_facts
+from .run_values import latest_method, measured_method, refresh_run
 from .run_summary import METRIC_KEYS, select_run_extraction, summary_basis
 from .models import (
     ArtifactRole,
@@ -53,8 +53,6 @@ from .models import (
     Project,
     ProjectMembership,
     Run,
-    RunSample,
-    Sample,
     TokenKind,
     UploadPart,
     UploadSession,
@@ -65,7 +63,6 @@ from .models import (
     WebhookDestination,
 )
 from .sciex import require_sciex_run
-from .sdrf import fill_blank_cells
 from .pipeline import enqueue_webhook_deliveries, schedule_source_pipeline
 from .processing import reconcile_processing_rule
 from .schemas import (
@@ -505,8 +502,7 @@ def create_extraction_result(
     artifact.run.metadata_json = {key: value for key, value in artifact.run.metadata_json.items() if key not in METRIC_KEYS}
     if artifact.role == ArtifactRole.SOURCE and payload.result_type == "metadata":
         artifact.metadata_json = {**artifact.metadata_json, "acquisition_method": measured_method(payload.payload)}
-        refresh_run_facts(artifact.run)
-        fill_blank_cells(artifact.run)
+        refresh_run(artifact.run)
     if existing is None:
         event = EventOutbox(
             topic="artifact.metadata_extracted",
@@ -589,8 +585,7 @@ def put_acquisition(
         "acquisition_method": latest_method(session, artifact),
     }
     run = artifact.run
-    refresh_run_facts(run)
-    fill_blank_cells(run)
+    refresh_run(run)
     session.flush()
     LibraryMaterializer(storage).write_run_manifest(run)
     session.commit()
@@ -1376,10 +1371,6 @@ def resolve_upload_run(
             ensure_agent_inbox(session, storage, agent)
         destination = fetch_or_404(session, Experiment, agent.destination_experiment_id)
         assignment_status = "needs_assignment" if agent.destination_mode == "inbox" else "assigned"
-    if values.get("sample_id"):
-        sample = fetch_or_404(session, Sample, values["sample_id"])
-        if sample.experiment_id != destination.id:
-            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Sample belongs to a different experiment")
     if not values.get("instrument_id") and agent.metadata_json.get("instrument_id"):
         values["instrument_id"] = agent.metadata_json["instrument_id"]
     values["metadata_json"] = {
@@ -1393,9 +1384,7 @@ def resolve_upload_run(
     )
     session.add(run)
     session.flush()
-    if run.sample_id:
-        session.add(RunSample(run=run, sample_id=run.sample_id, position=0))
-        session.flush()
+    refresh_run(run)
     return run
 
 

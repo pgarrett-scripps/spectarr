@@ -62,7 +62,7 @@ Copy `agent.example.toml` to a machine-specific location and update the server, 
 Choose one optional override. When neither is set, Spectarr routes acquisitions through the agent's backend-managed inbox:
 
 - No target creates one run per acquisition in the agent's inbox. These runs are marked as needing assignment.
-- `experiment_id` creates one run per discovered acquisition directly in that experiment. The acquisition filename becomes the run name. Optional `sample_id` and `instrument_id` are attached.
+- `experiment_id` creates one run per discovered acquisition directly in that experiment. The acquisition filename becomes the run name. An optional `instrument_id` is attached.
 - `run_id` attaches every uploaded acquisition to one existing run. This is mainly useful for controlled imports.
 
 Automatic instrument upload normally uses the backend-managed inbox. Use `experiment_id` only for an intentionally fixed destination.

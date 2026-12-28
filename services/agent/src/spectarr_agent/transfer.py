@@ -78,6 +78,9 @@ class Client:
         suffix = f"?{parse.urlencode(query)}" if query else ""
         return self.api._request("GET", f"/api/v1/{path}{suffix}", token=self.token, expect_object=False)[0]
 
+    def patch(self, path: str, payload: dict[str, Any]) -> dict:
+        return self.api._request("PATCH", f"/api/v1/{path}", token=self.token, json_body=payload)[0]
+
     def post(self, path: str, payload: dict[str, Any], key: str | None = None) -> dict:
         headers = {"Idempotency-Key": key} if key else None
         return self.api._request("POST", f"/api/v1/{path}", token=self.token, headers=headers, json_body=payload)[0]
@@ -206,7 +209,22 @@ def request_import(
             sleep(5)
 
 
-def push_one(client: Client, target: str, experiment: dict, item: Candidate, snapshot: Snapshot, quiet: bool) -> dict:
+def read_values(items: list[str]) -> dict[str, Any]:
+    """Turn dataset=PXD000001 organism="Homo sapiens" into the fields of an API request."""
+    values: dict[str, str] = {}
+    for item in items:
+        # A factor value may contain an equals sign, but its name cannot.
+        name, separator, value = item.partition("=")
+        if not separator or not name.strip():
+            raise TransferError(f"Write {item!r} as NAME=VALUE, for example organism=\"Homo sapiens\"")
+        values[name.strip().casefold()] = value.strip()
+    dataset = values.pop("dataset", None)
+    return {"values": values, **({} if dataset is None else {"dataset": dataset})}
+
+
+def push_one(
+    client: Client, target: str, experiment: dict, item: Candidate, snapshot: Snapshot, quiet: bool, about: dict[str, Any]
+) -> dict:
     name = item.path.name
     identity = json.dumps(["spectarr-push", experiment["id"], name, snapshot.signature])
     key = str(uuid5(NAMESPACE_URL, identity))
@@ -215,6 +233,7 @@ def push_one(client: Client, target: str, experiment: dict, item: Candidate, sna
         "experiment_id": experiment["id"],
         "expected_bytes": snapshot.byte_size,
         "expected_files": snapshot.file_count,
+        **about,
     }
     artifact = request_import(client, payload, key)
     if artifact is not None:
@@ -234,6 +253,7 @@ def push_one(client: Client, target: str, experiment: dict, item: Candidate, sna
 
 
 def push(client: Client, arguments: argparse.Namespace) -> int:
+    about = read_values(arguments.set)
     scanner, items = find_acquisitions(arguments.paths)
     target = client.get("incoming").get("rsync_incoming")
     if not target:
@@ -247,7 +267,7 @@ def push(client: Client, arguments: argparse.Namespace) -> int:
             snapshot = scanner.snapshot(item)
             if snapshot.blocked:
                 raise TransferError(snapshot.reason or "The file is still being written")
-            artifact = push_one(client, target, experiment, item, snapshot, arguments.quiet)
+            artifact = push_one(client, target, experiment, item, snapshot, arguments.quiet, about)
             result.update(artifact_id=artifact["id"], run_id=artifact["run_id"], sha256=artifact["sha256"])
         except (ApiError, TransferError, OSError) as error:
             if isinstance(error, ApiError) and error.status in {401, 403}:
@@ -312,9 +332,10 @@ def get(client: Client, arguments: argparse.Namespace) -> int:
     return 1 if failed else 0
 
 
-def find(client: Client, arguments: argparse.Namespace) -> int:
+def search_runs(client: Client, arguments: argparse.Namespace, words: str) -> list[dict]:
     query = {
-        "query": " ".join(arguments.words),
+        "query": words,
+        "dataset": arguments.dataset,
         "instrument": arguments.instrument,
         "method": arguments.method,
         "acquired_after": arguments.after,
@@ -327,7 +348,11 @@ def find(client: Client, arguments: argparse.Namespace) -> int:
             names = ", ".join(sorted(item["name"] for item in projects)) or "none"
             raise TransferError(f"No project is named {arguments.project!r}. Projects: {names}")
         query["project_id"] = project["id"]
-    runs = client.all("runs", **{key: value for key, value in query.items() if value})
+    return client.all("runs", **{key: value for key, value in query.items() if value})
+
+
+def find(client: Client, arguments: argparse.Namespace) -> int:
+    runs = search_runs(client, arguments, " ".join(arguments.words))
     for run in runs:
         files = [item for item in run["artifacts"] if item["role"] == "source"]
         result = {
@@ -335,17 +360,56 @@ def find(client: Client, arguments: argparse.Namespace) -> int:
             "run": run["name"],
             "project": run["projectName"],
             "experiment": run["experimentName"],
-            "sample": run["sampleName"],
-            "instrument": run.get("instrument"),
-            "method": run.get("acquisitionMethod"),
-            "acquired_at": run.get("acquiredAt"),
+            "dataset": run["dataset"],
+            **run["about"],
+            "instrument": run["instrument"],
+            "method": run["acquisitionMethod"],
+            "acquired_at": run["acquiredAt"],
             "bytes": sum(item["byte_size"] for item in files),
             "files": [item["original_filename"] for item in files],
         }
         date = (result["acquired_at"] or "no date")[:10]
-        text = "  ".join([run["id"], date, result["method"] or "-", result["instrument"] or "-", run["projectName"], run["name"]])
+        known = ", ".join(result[key] for key in ("organism", "tissue", "disease") if key in result)
+        text = "  ".join([run["id"], date, result["method"] or "-", result["instrument"] or "-", known or "-", run["projectName"], run["name"]])
         report(result, arguments.json, text)
     print(f"{len(runs)} runs", file=sys.stderr)
+    return 0
+
+
+def set_values(client: Client, arguments: argparse.Namespace) -> int:
+    about = read_values(arguments.values)
+    filters = [arguments.query, arguments.project, arguments.dataset, arguments.instrument, arguments.method, arguments.after, arguments.before]
+    if bool(arguments.run) == any(filters):
+        raise TransferError("Choose runs with --run, or with --query, --project, --dataset and the other filters")
+    chosen = {run: run for run in arguments.run} or {
+        run["id"]: f"{run['id']}  {run['projectName']}  {run['name']}" for run in search_runs(client, arguments, arguments.query or "")
+    }
+    if not chosen:
+        raise TransferError("No matching runs")
+    if arguments.dry_run:
+        print("\n".join(chosen.values()))
+        print(f"{len(chosen)} runs would change", file=sys.stderr)
+        return 0
+    client.patch("runs/values", {"run_ids": list(chosen), **about})
+    print(f"{len(chosen)} runs changed", file=sys.stderr)
+    return 0
+
+
+def sdrf(client: Client, arguments: argparse.Namespace) -> int:
+    runs = search_runs(client, arguments, " ".join(arguments.words))
+    if not runs:
+        raise TransferError("No matching runs")
+    result = client.post("runs/sdrf", {"run_ids": [run["id"] for run in runs]})
+    if arguments.output:
+        arguments.output.write_text(result["content"], encoding="utf-8")
+    else:
+        print(result["content"], end="")
+    for item in result["missing"]:
+        print(f"Missing in {item['rows']} of {result['rows']} rows: {item['name']}", file=sys.stderr)
+    for item in result["messages"]:
+        if item["severity"] == "error":
+            print(f"Error: {item['message']}", file=sys.stderr)
+    print(f"{result['runs']} runs, {'valid' if result['valid'] else 'not valid yet'} SDRF", file=sys.stderr)
     return 0
 
 
@@ -366,7 +430,7 @@ def login(arguments: argparse.Namespace) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="spectarr", description="Send files to Spectarr, find them, and fetch them back")
+    parser = argparse.ArgumentParser(prog="spectarr", description="Send files to Spectarr, describe them, find them, and fetch them back")
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     commands = parser.add_subparsers(dest="command", required=True)
 
@@ -378,6 +442,7 @@ def build_parser() -> argparse.ArgumentParser:
     command.add_argument("--project", help="Project name or ID")
     command.add_argument("--experiment", help="Experiment name or ID")
     command.add_argument("--create", action="store_true", help="Create the project or experiment if it is missing")
+    command.add_argument("--set", action="append", default=[], metavar="NAME=VALUE", help="What is known about these files, such as dataset=PXD000001 or organism=\"Homo sapiens\". Can be repeated")
 
     fetch = commands.add_parser("get", help="Fetch files by artifact, run, experiment or project ID")
     fetch.add_argument("ids", nargs="+")
@@ -385,12 +450,28 @@ def build_parser() -> argparse.ArgumentParser:
     fetch.add_argument("--format", help="Fetch this format, such as mzML, instead of the original files")
 
     search = commands.add_parser("find", help="Search the library. Give the printed run IDs to spectarr get")
-    search.add_argument("words", nargs="*", help="Words that a run must all match: name, file, project, sample, organism, instrument")
-    search.add_argument("--project", help="Project name or ID")
-    search.add_argument("--instrument", help="Instrument model or a part of it, such as timsTOF")
-    search.add_argument("--method", help="Acquisition method: DDA, DIA, PRM or SRM")
-    search.add_argument("--after", metavar="YYYY-MM-DD", help="Acquired on this day or later")
-    search.add_argument("--before", metavar="YYYY-MM-DD", help="Acquired on this day or earlier")
+
+    change = commands.add_parser("set", help="Set what is known about runs", description=(
+        "Set values on chosen runs. Names: dataset, sample, organism, tissue, disease, cell type, cell line, donor, condition, label, "
+        "enzyme, fraction, instrument, method, date, or an SDRF column such as characteristics[age]. NAME= removes a value that was set before."
+    ))
+    change.add_argument("values", nargs="+", metavar="NAME=VALUE")
+    change.add_argument("--run", action="append", default=[], metavar="ID", help="Run ID. Can be repeated")
+    change.add_argument("--query", metavar="WORDS", help="Words that a run must all match")
+    change.add_argument("--dry-run", action="store_true", help="List the runs and change nothing")
+
+    table = commands.add_parser("sdrf", help="Write runs as an SDRF file and say what is still missing")
+    table.add_argument("-o", "--output", type=Path, help="File to write. Without it, the table is printed")
+
+    for item in (search, table):
+        item.add_argument("words", nargs="*", help="Words that a run must all match: name, file, project, dataset, sample, organism, tissue, instrument")
+    for item in (search, change, table):
+        item.add_argument("--project", help="Project name or ID")
+        item.add_argument("--dataset", help="Dataset ID, such as PXD000001")
+        item.add_argument("--instrument", help="Instrument model or a part of it, such as timsTOF")
+        item.add_argument("--method", help="Acquisition method: DDA, DIA, PRM or SRM")
+        item.add_argument("--after", metavar="YYYY-MM-DD", help="Acquired on this day or later")
+        item.add_argument("--before", metavar="YYYY-MM-DD", help="Acquired on this day or earlier")
 
     links = commands.add_parser("link", help="Link a project's original files from a mounted library into a folder")
     links.add_argument("project", help="Project name or ID")
@@ -420,7 +501,7 @@ def main() -> int:
 
             return link(arguments)
         client = Client(*load_login())
-        return {"push": push, "get": get, "find": find}[arguments.command](client, arguments)
+        return {"push": push, "get": get, "find": find, "set": set_values, "sdrf": sdrf}[arguments.command](client, arguments)
     except KeyboardInterrupt:
         return 130
     except ApiError as error:

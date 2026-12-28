@@ -12,7 +12,7 @@ from sqlalchemy import select
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.exc import IntegrityError
 
-from . import pride, remote_sdrf
+from . import pride
 from .api import SessionDep, fetch_or_404
 from .auth import require_admin, require_project_access, visibility
 from .config import get_settings
@@ -48,9 +48,8 @@ class Selection(BaseModel):
     model_config = ConfigDict(extra="forbid")
     file_id: str = Field(min_length=1, max_length=255)
     run_name: str = Field(min_length=1, max_length=255)
-    sample_name: str = Field(min_length=1, max_length=255)
 
-    @field_validator("run_name", "sample_name")
+    @field_validator("run_name")
     @classmethod
     def nonempty(cls, value):
         if not value.strip():
@@ -63,16 +62,13 @@ class Enqueue(BaseModel):
     accession: str = Field(max_length=2048)
     experiment_id: str
     files: list[Selection] = Field(min_length=1, max_length=500)
-    sdrf_file_id: str | None = Field(default=None, max_length=255)
-    sdrf_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
 
 
 def view(item: RemoteImport):
     keys = ("id", "batch_id", "project_id", "experiment_id", "accession", "file_id", "filename",
-            "run_name", "sample_name", "state", "byte_size", "bytes_received", "attempts",
+            "run_name", "state", "byte_size", "bytes_received", "attempts",
             "cancel_requested", "error", "run_id", "artifact_id", "created_at")
     result = {key: getattr(item, key) for key in keys}
-    result["sdrf_rows"] = len((item.source.get("sdrf") or {}).get("rows", []))
     result["created_at"] = item.created_at.replace(tzinfo=timezone.utc).isoformat()
     return result
 
@@ -112,18 +108,6 @@ def lookup_dataset(request: Request, session: SessionDep, accession: str = Query
     return result
 
 
-def resolve_sdrf(dataset, file_id):
-    try:
-        return remote_sdrf.preview(dataset, file_id)
-    except (httpx.HTTPError, OSError, ValueError) as error:
-        raise HTTPException(502, "Could not retrieve PRIDE SDRF metadata. Retry or import without SDRF") from error
-
-
-@router.get("/repositories/pride/sdrf")
-def preview_sdrf(accession: str = Query(max_length=2048), file_id: str = Query(max_length=255)):
-    return resolve_sdrf(resolve(accession), file_id)
-
-
 @router.post("/remote-imports", status_code=202)
 def enqueue(request: Request, payload: Enqueue, session: SessionDep, idempotency_key: Annotated[UUID, Header()]):
     if not get_settings().remote_imports_enabled:
@@ -135,9 +119,6 @@ def enqueue(request: Request, payload: Enqueue, session: SessionDep, idempotency
     except ValueError as error:
         raise HTTPException(422, str(error)) from error
     batch_id = str(uuid5(NAMESPACE_URL, f"remote:{request.state.principal.actor_id}:{idempotency_key}"))
-    if bool(payload.sdrf_file_id) != bool(payload.sdrf_sha256):
-        raise HTTPException(422, "Preview the SDRF before selecting it for import")
-    sdrf_selection = {"file_id": payload.sdrf_file_id, "sha256": payload.sdrf_sha256} if payload.sdrf_file_id else None
     selection = {item.file_id: item for item in payload.files}
     if len(selection) != len(payload.files):
         raise HTTPException(422, "Select each repository file only once")
@@ -146,8 +127,7 @@ def enqueue(request: Request, payload: Enqueue, session: SessionDep, idempotency
         existing = list(session.scalars(select(RemoteImport).where(RemoteImport.batch_id == batch_id)))
         if existing and (len(existing) != len(selection) or any(
             item.file_id not in selection or item.accession != accession or item.experiment_id != experiment.id
-            or item.source.get("sdrf_selection") != sdrf_selection
-            or item.run_name != selection[item.file_id].run_name or item.sample_name != selection[item.file_id].sample_name
+            or item.run_name != selection[item.file_id].run_name
             for item in existing
         )):
             raise HTTPException(409, "Import key belongs to a different selection or destination")
@@ -156,9 +136,6 @@ def enqueue(request: Request, payload: Enqueue, session: SessionDep, idempotency
     if existing := existing_batch():
         return [view(item) for item in existing]
     dataset = resolve(accession)
-    sdrf = resolve_sdrf(dataset, payload.sdrf_file_id) if payload.sdrf_file_id else None
-    if sdrf and sdrf["sha256"] != payload.sdrf_sha256:
-        raise HTTPException(409, "The repository SDRF changed. Refresh its preview before importing")
     files = {file["id"]: file for file in dataset.pop("files")}
     settings = get_settings()
     selected = []
@@ -178,9 +155,7 @@ def enqueue(request: Request, payload: Enqueue, session: SessionDep, idempotency
             id=str(uuid5(UUID(batch_id), choice.file_id)), batch_id=batch_id,
             project_id=experiment.project_id, experiment_id=experiment.id,
             accession=accession, file_id=choice.file_id, filename=source["filename"],
-            run_name=choice.run_name, sample_name=choice.sample_name,
-            source={**source, "dataset": dataset, "sdrf_selection": sdrf_selection,
-                    "sdrf": remote_sdrf.subset(sdrf, choice.file_id) if sdrf else None}, byte_size=source["byte_size"],
+            run_name=choice.run_name, source={**source, "dataset": dataset}, byte_size=source["byte_size"],
         )
         session.add(row)
         rows.append(row)

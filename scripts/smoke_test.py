@@ -188,18 +188,11 @@ def main() -> int:
         {"project_id": project["id"], "name": "Clean room smoke"},
         token,
     )
-    sample = json_call(
-        "POST",
-        "/samples",
-        {"experiment_id": experiment["id"], "name": "Smoke fixture"},
-        token,
-    )
     run = json_call(
         "POST",
         "/runs",
         {
             "experiment_id": experiment["id"],
-            "sample_id": sample["id"],
             "name": f"smoke-{suffix}",
             "source_class": "open",
         },
