@@ -9,7 +9,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
-from spectarr_agent import link, transfer
+from spectarr_agent import library_mount, link, transfer
 
 RUNS = {"r1": ("e1", "A.d"), "r2": ("e1", "B.raw"), "r3": ("e2", "C.raw")}
 
@@ -62,7 +62,9 @@ class LinkTests(unittest.TestCase):
         (self.library / "lab__p1" / "spectarr-project.json").write_text(json.dumps(manifest))
 
     def link(self, *options: str, library: Path | None = None) -> tuple[int, dict[str, str], str]:
-        command = ["spectarr", "link", "lab", str(self.directory), "--library", str(library or self.library), "--json", *options]
+        command = ["spectarr", "link", "lab", str(self.directory), "--json", *options]
+        if library != Path():
+            command += ["--library", str(library or self.library)]
         output, errors = io.StringIO(), io.StringIO()
         with patch("sys.argv", command), redirect_stdout(output), redirect_stderr(errors):
             code = transfer.main()
@@ -98,6 +100,62 @@ class LinkTests(unittest.TestCase):
         self.assertEqual(self.link()[0], 0)
         self.assertEqual(link.find_library(None), self.library)
         self.assertEqual(transfer.load_settings()["token"], "secret")
+
+    def fake_programs(self, **scripts: str) -> Path:
+        """Put stand-ins for sshfs and systemd first on PATH. Connecting copies the library, and disconnecting empties the folder."""
+        programs = self.root / "bin"
+        programs.mkdir()
+        unit = self.root / "config" / "systemd" / "user" / library_mount.SERVICE
+        scripts = {
+            "sshfs": f'[ "$1" = -f ] && shift\ncp -r "{self.library}/." "$2"',
+            "fusermount3": '[ ! -d "$2" ] || rm -rf "$2"/*',
+            "systemctl": f'[ "$2" != restart ] || eval "$(sed -n "s/^ExecStart=//p" "{unit}")"',
+        } | scripts
+        for name, text in scripts.items():
+            (programs / name).write_text(f'#!/bin/sh\necho "{name} $*" >> "{self.root}/calls"\n{text}\n')
+            (programs / name).chmod(0o755)
+        environment = {
+            "PATH": f"{programs}:{os.environ['PATH']}", "XDG_DATA_HOME": str(self.root / "my data"),
+            "SPECTARR_URL": "https://spectarr.example", "SPECTARR_API_KEY": "secret",
+        }
+        change = patch.dict(os.environ, environment)
+        change.start()
+        self.addCleanup(change.stop)
+        return unit
+
+    def link_without_library(self, source: str | None = "lab@storage.example:") -> tuple[int, dict[str, str], str]:
+        with patch.object(transfer.Client, "get", return_value={"rsync_library": source}):
+            return self.link(library=Path())
+
+    def test_the_library_is_connected_by_itself_and_stays_connected(self) -> None:
+        unit = self.fake_programs()
+        transfer.save_settings(library="/nonexistent")
+        code, actions, errors = self.link_without_library()
+        self.assertEqual((code, set(actions.values())), (0, {"linked"}), errors)
+        folder = library_mount.mount_point()
+        self.assertTrue(os.readlink(self.directory / "B.raw").startswith(str(folder)))
+        self.assertEqual(transfer.load_settings()["library"], str(folder))
+        self.assertIn(f'"-f" "lab@storage.example:" "{folder}" "-o" "ro,', unit.read_text())
+        calls = (self.root / "calls").read_text()
+        self.assertIn(f"systemctl --user enable {library_mount.SERVICE}", calls)
+        self.assertEqual(set(self.link_without_library()[1].values()), {"unchanged"})
+        self.assertEqual((self.root / "calls").read_text(), calls)
+
+    def test_the_library_is_connected_without_systemd(self) -> None:
+        unit = self.fake_programs(systemctl="exit 1")
+        code, _, errors = self.link_without_library()
+        self.assertEqual(code, 0, errors)
+        self.assertIn("after a restart", errors)
+        self.assertFalse(unit.exists())
+
+    def test_a_failed_connection_says_why(self) -> None:
+        unit = self.fake_programs(sshfs="echo 'Permission denied (publickey)' >&2; exit 1")
+        self.assertIn("Permission denied (publickey)", self.link_without_library()[2])
+        for source in (None, "rsync://storage.example/library", "-oProxyCommand=x:"):
+            self.assertIn("no SSH address", self.link_without_library(source)[2])
+        with patch.object(library_mount.shutil, "which", return_value=None):
+            self.assertIn("Install sshfs", self.link_without_library()[2])
+        self.assertFalse(unit.exists() or self.directory.exists())
 
     def test_dry_run_changes_nothing(self) -> None:
         self.assertEqual(self.link("--dry-run")[1]["A.d"], "linked")

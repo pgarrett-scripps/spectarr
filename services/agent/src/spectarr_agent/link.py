@@ -1,6 +1,6 @@
-"""Fill a folder with links to a project's original files in a mounted Spectarr library.
+"""Fill a folder with links to a project's original files in the Spectarr library.
 
-The library holds everything this needs, so the command does not contact the server.
+The library holds everything this needs. The server is only asked where the library is, to connect it the first time.
 """
 
 from __future__ import annotations
@@ -17,10 +17,10 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from .library_mount import CATALOG, connect_library, is_connected
 from .transfer import TransferError, choose, load_settings, report, save_settings
 
 LIBRARY_SCHEMA = "spectarr.library/v2"
-CATALOG = "spectarr-library.json"
 # Remembers which run each link belongs to, so that a later run can repair it.
 RECORD = ".spectarr-links.json"
 BLOCK = 4 * 1024 * 1024
@@ -35,12 +35,13 @@ def read_json(path: Path) -> dict:
 
 
 def find_library(wanted: Path | None) -> Path:
-    chosen = wanted or os.environ.get("SPECTARR_LIBRARY") or load_settings().get("library")
+    chosen = wanted or os.environ.get("SPECTARR_LIBRARY")
     if not chosen:
-        raise TransferError("Where is the library mounted? Add --library PATH. It is remembered for the next time")
+        saved = load_settings().get("library")
+        return Path(saved) if saved and is_connected(Path(saved)) else connect_library()
     # A link that names the mount stays in use, so only the dots are removed here.
     library = Path(os.path.abspath(Path(chosen).expanduser()))
-    if not (library / CATALOG).is_file():
+    if not is_connected(library):
         raise TransferError(f"The Spectarr library is not mounted at {library} ({CATALOG} is missing)")
     return library
 
