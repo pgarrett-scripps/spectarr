@@ -1,3 +1,3 @@
 # Spectarr release preparation
 
-The 0.7.2 candidate notes are finalized in [notes.md](notes.md). Publish only after the existing hosted release gates pass for the final source revision and candidate image.
+The 0.8.0 candidate notes are finalized in [notes.md](notes.md). Publish only after the existing hosted release gates pass for the final source revision and candidate image.

@@ -461,6 +461,7 @@ export interface Run {
   experimentName: string
   sampleName: string
   instrument: string
+  acquisitionMethod?: string
   acquiredAt?: string
   importedAt: string
   status: RunStatus

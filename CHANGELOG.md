@@ -2,6 +2,14 @@
 
 All notable changes to Spectarr will be documented in this file. Releases follow Semantic Versioning.
 
+## 0.8.0 - 2026-12-27
+
+- Read the instrument, the acquisition date and the acquisition method (DDA, DIA or PRM) from each original file. Existing runs are read in the background after the update.
+- Write these values to the SDRF table as `comment[instrument]`, `comment[acquisition date]` and `comment[proteomics data acquisition method]`. A value that you or an imported SDRF file gave always wins. Only empty cells are filled.
+- Search runs by instrument, method and SDRF values such as organism, tissue, disease and label. Every word of a search must match, in any order.
+- Filter the run list by instrument and method, and show both on each run.
+- Add `spectarr find`, which searches the library from the command line. The REST API and the MCP tool `search_runs` take the same filters for instrument, method and acquisition date.
+
 ## 0.7.2 - 2026-12-27
 
 - Store a SCIEX run as one run. `spectarr push` and the instrument agent send the `.wiff` file together with its `.wiff.scan` file and other companions, so the run can be viewed, converted and indexed. Before, each file became its own run and neither could be opened.

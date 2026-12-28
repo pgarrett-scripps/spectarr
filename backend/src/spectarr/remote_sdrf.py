@@ -11,7 +11,8 @@ from sqlalchemy import select
 from . import pride
 from .library import LibraryMaterializer
 from .models import RunSample, Sample, SdrfDocument, SdrfRow
-from .sdrf import BASE_TEMPLATE, RESERVED_VALUES, parse_sdrf, serialize_sdrf
+from .run_facts import RESERVED_VALUES, refresh_run_facts
+from .sdrf import BASE_TEMPLATE, parse_sdrf, serialize_sdrf
 
 MAX_SDRF_BYTES = 5 * 1024 * 1024
 
@@ -153,6 +154,7 @@ def apply(session, artifact, snapshot, storage):
     run.metadata_json = {**run.metadata_json, "sdrf": {
         column: snapshot["rows"][0][i] for i, column in enumerate(normalized) if column.startswith("comment[")
     }}
+    refresh_run_facts(run)
     artifact.metadata_json = {**artifact.metadata_json, "sdrf_import": {
         "filename": snapshot["filename"], "sha256": snapshot["sha256"], "url": snapshot["url"],
         "source_rows": snapshot["source_rows"], "imported_rows": len(snapshot["rows"]),

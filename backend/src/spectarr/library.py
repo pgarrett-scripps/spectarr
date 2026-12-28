@@ -304,6 +304,8 @@ class LibraryMaterializer:
                 "name": run.name,
                 "source_class": enum_value(run.source_class),
                 "acquired_at": isoformat(run.acquired_at),
+                "instrument_model": run.instrument_model,
+                "acquisition_method": run.acquisition_method,
                 "created_at": isoformat(run.created_at),
                 "metadata": run_metadata(run, extraction),
                 "summary_basis": summary_basis(extraction, reason),
@@ -391,6 +393,8 @@ class LibraryMaterializer:
                         for link in run.sample_links
                     ],
                     "instrument_id": run.instrument_id,
+                    "instrument_model": run.instrument_model,
+                    "acquisition_method": run.acquisition_method,
                     "acquired_at": isoformat(run.acquired_at),
                     "manifest": Path(self.run_manifest_key(run)).relative_to(project_directory).as_posix(),
                     "artifacts": [

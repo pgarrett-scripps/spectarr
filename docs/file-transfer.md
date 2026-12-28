@@ -17,6 +17,19 @@ spectarr get PROJECT_ID --format mzML -o ./data
 - `get` accepts file, run, experiment and project IDs. It fetches the original files unless you choose another format.
 - Add `--json` for one JSON result per file. The exit code is 1 when any file failed.
 
+## Find runs
+
+`spectarr find` prints one line per run: the run ID, acquisition date, method, instrument, project and name.
+
+```bash
+spectarr find human plasma --instrument timsTOF --method DIA
+spectarr find --project Plasma --after 2026-01-01 --json
+```
+
+- Every word must match something about the run: its name, files, project, sample, instrument, method, or an SDRF value such as organism, tissue or disease.
+- `--after` and `--before` take acquisition days and include them. Runs without a known date are left out.
+- Give the run IDs to `spectarr get`.
+
 ## Use library files without copying them
 
 `spectarr link` fills a folder with links to a project's original files, under their original names. Scripts that read the folder keep working, and no data is copied. It works on Linux and macOS and needs no login.

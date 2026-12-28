@@ -114,11 +114,11 @@ class SpectarrMcpServerTests(unittest.TestCase):
         api = FakeApi()
         SpectarrMcpServer(api).call_tool("search_runs", {
             "project_id": "project-1", "experiment_id": "experiment-1",
-            "sample_id": "sample-1", "offset": 25, "limit": 10,
+            "sample_id": "sample-1", "offset": 25, "limit": 10, "instrument": "timsTOF", "method": "DIA",
         })
         self.assertEqual(api.calls[0][2], {
             "query": None, "project_id": "project-1", "experiment_id": "experiment-1",
-            "sample_id": "sample-1", "offset": 25, "limit": 10, "page": True,
+            "sample_id": "sample-1", "offset": 25, "limit": 10, "page": True, "instrument": "timsTOF", "method": "DIA",
         })
 
     def test_invalid_discovery_arguments_never_reach_api(self) -> None:

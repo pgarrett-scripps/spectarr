@@ -31,6 +31,8 @@ function RunList({ projectId, inbox }: { projectId: string, inbox: boolean }) {
   const [searchParams, setSearchParams] = useSearchParams()
   const query = searchParams.get('q') ?? ''
   const experimentId = projectId ? searchParams.get('experiment') ?? '' : ''
+  const instrument = searchParams.get('instrument') ?? ''
+  const method = searchParams.get('method') ?? ''
   const [draft, setDraft] = useState(query)
   const [offset, setOffset] = useState(0)
   const [selected, setSelected] = useState<Set<string>>(new Set())
@@ -40,7 +42,7 @@ function RunList({ projectId, inbox }: { projectId: string, inbox: boolean }) {
   const [exporting, setExporting] = useState(false)
   const [exportError, setExportError] = useState<string | null>(null)
 
-  const filters = { projectId, experimentId, query, assignmentStatus: inbox ? 'needs_assignment' : undefined }
+  const filters = { projectId, experimentId, query, instrument, method, assignmentStatus: inbox ? 'needs_assignment' : undefined }
   const filterKey = JSON.stringify(filters)
   const [lastFilterKey, setLastFilterKey] = useState(filterKey)
   if (lastFilterKey !== filterKey) {
@@ -105,8 +107,13 @@ function RunList({ projectId, inbox }: { projectId: string, inbox: boolean }) {
 
   const selectedRuns = runs.filter(run => selected.has(run.id))
   const showInstrument = runs.some(run => run.instrument !== 'Unknown')
+  const showMethod = runs.some(run => run.acquisitionMethod)
+  const choices = [
+    { name: 'instrument', label: 'Instrument', all: 'All instruments', value: instrument, options: page?.instruments ?? [] },
+    { name: 'method', label: 'Method', all: 'All methods', value: method, options: page?.methods ?? [] }
+  ].filter(choice => choice.options.length > 1 || choice.value)
   const showGroup = !projectId || (experiments.data.length > 1 && !experimentId)
-  const hasFilters = Boolean(query || experimentId)
+  const hasFilters = Boolean(query || experimentId || instrument || method)
   const clearFilters = () => {
     written.current = ''
     setDraft('')
@@ -128,8 +135,8 @@ function RunList({ projectId, inbox }: { projectId: string, inbox: boolean }) {
       const runs = await api.runs(filters)
       const quote = (value: string | number) => `"${String(value).replaceAll('"', '""')}"`
       const rows = [
-        ['Run', 'Project', 'Experiment', 'Sample', 'Instrument', 'Source', 'Bytes', 'Acquired', 'Imported'],
-        ...runs.map(run => [run.name, run.projectName, run.experimentName, run.sampleName, run.instrument, run.sourceFormat, run.sizeBytes, run.acquiredAt ?? '', run.importedAt])
+        ['Run', 'Project', 'Experiment', 'Sample', 'Instrument', 'Method', 'Source', 'Bytes', 'Acquired', 'Imported'],
+        ...runs.map(run => [run.name, run.projectName, run.experimentName, run.sampleName, run.instrument, run.acquisitionMethod ?? '', run.sourceFormat, run.sizeBytes, run.acquiredAt ?? '', run.importedAt])
       ]
       const csv = rows.map(row => row.map(quote).join(',')).join('\n')
       const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv' }))
@@ -158,18 +165,22 @@ function RunList({ projectId, inbox }: { projectId: string, inbox: boolean }) {
     {project.error && <ApiErrorBanner message={project.error} onRetry={project.refresh} />}
     {experiments.error && <ApiErrorBanner message={experiments.error} onRetry={experiments.refresh} />}
     <div className="list-toolbar">
-      <label className="table-search"><Search size={16} aria-hidden="true" /><input value={draft} onChange={event => setDraft(event.target.value)} placeholder="Run, sample or file" aria-label="Search runs" /></label>
+      <label className="table-search"><Search size={16} aria-hidden="true" /><input value={draft} onChange={event => setDraft(event.target.value)} placeholder="Run, sample, organism" aria-label="Search runs" /></label>
       {experiments.data.length > 1 && <select className="toolbar-select" aria-label="Experiment" value={experimentId} onChange={event => setParameter.current('experiment', event.target.value)}>
         <option value="">All experiments</option>
         {experiments.data.map(item => <option key={item.id} value={item.id}>{item.name}{page ? ` (${page.experimentCounts[item.id] ?? 0})` : ''}</option>)}
       </select>}
+      {choices.map(choice => <select key={choice.name} className="toolbar-select" aria-label={choice.label} value={choice.value} onChange={event => setParameter.current(choice.name, event.target.value)}>
+        <option value="">{choice.all}</option>
+        {(choice.options.includes(choice.value) || !choice.value ? choice.options : [choice.value, ...choice.options]).map(option => <option key={option}>{option}</option>)}
+      </select>)}
       <div className="list-toolbar-end">{selectedRuns.length > 0 ? <>
         <span className="selection-count" role="status">{selectedRuns.length} selected</span>
         {!inbox && <button className="button button-secondary" onClick={() => setConverting({ scopeType: 'runs', scopeIds: selectedRuns.map(run => run.id), label: selectedRuns.length === 1 ? selectedRuns[0].name : `${selectedRuns.length} selected runs` })}><FileOutput size={16} /> Convert</button>}
         <button className={inbox ? 'button button-primary' : 'button button-secondary'} onClick={() => setMoving(selectedRuns.map(run => run.id))}><FolderInput size={16} /> Move</button>
       </> : <>
         {experiment && !experiment.intakeAgentId && auth.user?.role === 'admin' && <button className="button button-ghost" onClick={() => setDeleting(true)}><Trash2 size={16} /> Delete experiment</button>}
-        {projectId && canEdit && !query && runs.length > 0 && <button className="button button-secondary" onClick={convertAll}><FileOutput size={16} /> Convert all</button>}
+        {projectId && canEdit && !query && !instrument && !method && runs.length > 0 && <button className="button button-secondary" onClick={convertAll}><FileOutput size={16} /> Convert all</button>}
         {!inbox && runs.length > 0 && <button className="button button-secondary" disabled={exporting} onClick={() => void exportCsv()}><Download size={16} /> {exporting ? 'Exporting' : 'Export CSV'}</button>}
       </>}</div>
     </div>
@@ -185,6 +196,7 @@ function RunList({ projectId, inbox }: { projectId: string, inbox: boolean }) {
           <th scope="col">Run</th>
           {showGroup && <th scope="col" className="wide-only">{projectId ? 'Experiment' : inbox ? 'From' : 'Project'}</th>}
           {showInstrument && <th scope="col" className="wide-only">Instrument</th>}
+          {showMethod && <th scope="col" className="wide-only">Method</th>}
           <th scope="col" className="wide-only">Format</th>
           <th scope="col" className="numeric-cell">Size</th>
           <th scope="col" className="wide-only">Imported</th>
@@ -194,6 +206,7 @@ function RunList({ projectId, inbox }: { projectId: string, inbox: boolean }) {
           <td className="run-cell"><Link className="row-link" to={runPath(run)}>{run.name}</Link>{run.status !== 'ready' && <RunStatusBadge status={run.status} />}{!['Unassigned', run.name].includes(run.sampleName) && <small>{run.sampleName}</small>}</td>
           {showGroup && <td className="wide-only">{projectId || inbox ? run.experimentName : run.projectName}</td>}
           {showInstrument && <td className="wide-only">{run.instrument === 'Unknown' ? '' : run.instrument}</td>}
+          {showMethod && <td className="wide-only">{run.acquisitionMethod}</td>}
           <td className="wide-only">{run.sourceFormat}</td>
           <td className="numeric-cell">{formatBytes(run.sizeBytes)}</td>
           <td className="muted-cell wide-only"><time dateTime={run.importedAt} title={new Date(run.importedAt).toLocaleString()}>{formatRelativeDate(run.importedAt)}</time></td>

@@ -204,6 +204,9 @@ class SpectarrMcpServer:
             for key in ("project_id", "experiment_id", "sample_id"):
                 if key in arguments:
                     query[key] = self._required_id(arguments, key)
+            for key in ("instrument", "method", "acquired_after", "acquired_before"):
+                if key in arguments:
+                    query[key] = self._plain_string(arguments[key], key, 255)
             value = self.api.get("/api/v1/runs", query)
         elif name == "get_run":
             value = self.api.get(f"/api/v1/runs/{self._required_id(arguments, 'run_id')}")

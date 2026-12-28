@@ -16,6 +16,7 @@ from typing import Any, Protocol
 from urllib import error, parse, request
 
 from . import __version__
+from .acquisition import read_acquisition
 from .models import ExtractionResult, SpectrumObservation
 from .providers import ProviderRegistry
 
@@ -49,6 +50,7 @@ class WorkerApi(Protocol):
     def get(self, path: str, query: dict[str, Any] | None = None) -> Any: ...
     def post(self, path: str, payload: dict[str, Any] | None = None) -> Any: ...
     def patch(self, path: str, payload: dict[str, Any]) -> Any: ...
+    def put(self, path: str, payload: dict[str, Any]) -> Any: ...
 
 
 class HttpWorkerApi:
@@ -76,6 +78,9 @@ class HttpWorkerApi:
 
     def patch(self, path: str, payload: dict[str, Any]) -> Any:
         return self._request("PATCH", path, payload=payload)
+
+    def put(self, path: str, payload: dict[str, Any]) -> Any:
+        return self._request("PUT", path, payload=payload)
 
     def _request(
         self,
@@ -286,6 +291,29 @@ class MetadataExtractionWorker:
         self.providers = providers
         self.local_storage_root = local_storage_root.resolve()
         self.heartbeat_seconds = heartbeat_seconds
+        self.unreachable: set[str] = set()
+
+    def read_one_acquisition(self) -> bool:
+        """Read the instrument and date of one original file that has none stored."""
+        waiting = self.api.get("/api/v1/acquisition-queue", {"limit": 100})
+        artifact = next((item for item in waiting if item["id"] not in self.unreachable), None)
+        if artifact is None:
+            return False
+        artifact_id = str(artifact["id"])
+        try:
+            source = self._resolve_source(self.api.get(f"/api/v1/artifacts/{artifact_id}/location"))
+        except (ApiError, OSError, ValueError) as location_error:
+            if isinstance(location_error, ApiError) and location_error.status == 0:
+                raise
+            # The file may come back, so nothing is stored. A restart tries again.
+            self.unreachable.add(artifact_id)
+            return True
+        try:
+            values = read_acquisition(source, str(artifact.get("format") or ""))
+        except Exception as read_error:
+            values = {"error": str(read_error)[:2000]}
+        self.api.put(f"/api/v1/artifacts/{artifact_id}/acquisition", values)
+        return True
 
     def process_one(self) -> bool:
         jobs = self.api.get(
@@ -385,6 +413,7 @@ class MetadataExtractionWorker:
         while True:
             try:
                 handled = self.process_one()
+                handled = self.read_one_acquisition() or handled
                 failures = 0
             except Exception as worker_error:
                 failures += 1

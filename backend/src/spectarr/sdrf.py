@@ -27,13 +27,13 @@ from .models import (
     SdrfDocument,
     SdrfRow,
 )
+from .run_facts import DATE_COLUMN, INSTRUMENT_COLUMN, METHOD_COLUMN, RESERVED_VALUES, refresh_run_facts, run_value, sdrf_values
 from .sciex import is_sciex_run
 from .storage import LocalArtifactStorage
 
 
 SDRF_VERSION = "v1.1.0"
 BASE_TEMPLATE = f"ms-proteomics {SDRF_VERSION}"
-RESERVED_VALUES = {"not available", "not applicable", "anonymized", "pooled"}
 REQUIRED_COLUMNS = [
     "source name",
     "characteristics[organism]",
@@ -184,10 +184,15 @@ def generate_document(session: Session, project: Project) -> SdrfDocument:
     columns = list(REQUIRED_COLUMNS)
     for _ in range(max_associated):
         columns.append("comment[associated data file]")
+    for run in runs:
+        refresh_run_facts(run)
+    if any(run.acquired_at for run in runs):
+        columns.append(DATE_COLUMN)
     columns.append("comment[sdrf annotation tool]")
     rows: list[list[str]] = []
     for run in sorted(runs, key=lambda item: (item.experiment.name.casefold(), item.name.casefold(), item.id)):
         files = source_files(run)
+        facts = sdrf_values(run)
         associations = run.sample_links
         if not associations and run.sample:
             associations = [
@@ -211,11 +216,9 @@ def generate_document(session: Session, project: Project) -> SdrfDocument:
                 "technology type": run_value(
                     run, "technology_type", default="proteomic profiling by mass spectrometry"
                 ),
-                "comment[proteomics data acquisition method]": run_value(
-                    run, "comment[proteomics data acquisition method]", "acquisition_method"
-                ),
+                METHOD_COLUMN: facts.get(METHOD_COLUMN, "not available"),
                 "comment[label]": association.label if association else "label free sample",
-                "comment[instrument]": instrument_value(run),
+                INSTRUMENT_COLUMN: facts.get(INSTRUMENT_COLUMN, "not available"),
                 "comment[cleavage agent details]": sample_value(
                     sample, "comment[cleavage agent details]", "cleavage_agent"
                 ),
@@ -232,6 +235,8 @@ def generate_document(session: Session, project: Project) -> SdrfDocument:
             }
             row = [values.get(column, "not available") for column in REQUIRED_COLUMNS]
             row.extend([*files[1:], *["not applicable"] * (max_associated - len(files[1:]))])
+            if DATE_COLUMN in columns:
+                row.append(facts.get(DATE_COLUMN, "not available"))
             row.append(values["comment[sdrf annotation tool]"])
             rows.append(row)
     return replace_document(
@@ -423,6 +428,7 @@ def map_rows(
                 if normalized[index].startswith("comment[") and value
             }
             run.metadata_json = {**run.metadata_json, "sdrf": comments}
+            refresh_run_facts(run)
         if run is not None and sample is not None:
             label = value_at(row, label_position) or "label free sample"
             link_metadata = {
@@ -627,22 +633,29 @@ def sample_value(sample: Sample | None, *keys: str, default: str = "not availabl
     return default
 
 
-def run_value(run: Run, *keys: str, default: str = "not available") -> str:
-    sdrf = run.metadata_json.get("sdrf", {})
-    for key in keys:
-        value = sdrf.get(key, run.metadata_json.get(key))
-        if value not in (None, ""):
-            return str(value)
-    return default
-
-
-def instrument_value(run: Run) -> str:
-    explicit = run_value(run, "comment[instrument]", "instrument_cv", default="")
-    if explicit:
-        return explicit
-    if run.instrument:
-        return run.instrument.model or run.instrument.name
-    return "not available"
+def fill_blank_cells(run: Run) -> None:
+    """Put values read from the original file into the project's SDRF table where it has none."""
+    document = run.experiment.project.sdrf_document
+    if document is None:
+        return
+    positions = {column.casefold().strip(): index for index, column in enumerate(document.columns)}
+    changed = False
+    for row in document.rows:
+        if row.run_id != run.id:
+            continue
+        values = list(row.values)
+        for column, value in sdrf_values(run).items():
+            if column in positions and values[positions[column]] in ("", "not available"):
+                values[positions[column]] = value
+        if values != row.values:
+            row.values = values
+            changed = True
+    if changed:
+        document.revision += 1
+        document.status = "draft"
+        document.validation_engine = None
+        document.validation_report = {}
+        document.content_sha256 = hashlib.sha256(serialize_sdrf(document.columns, [row.values for row in document.rows])).hexdigest()
 
 
 def templates_from_table(columns: list[str], rows: list[list[str]]) -> list[str]:

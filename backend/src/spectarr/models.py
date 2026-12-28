@@ -181,6 +181,9 @@ class Run(TimestampMixin, Base):
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     source_class: Mapped[SourceClass] = mapped_column(String(32), default=SourceClass.UNKNOWN, nullable=False)
     acquired_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Written by run_facts from the SDRF values and the original file.
+    instrument_model: Mapped[str | None] = mapped_column(String(255), index=True)
+    acquisition_method: Mapped[str | None] = mapped_column(String(100), index=True)
     metadata_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
     assignment_status: Mapped[str] = mapped_column(
         String(32), default="assigned", server_default="assigned", nullable=False, index=True

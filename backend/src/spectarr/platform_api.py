@@ -12,11 +12,11 @@ from typing import Annotated
 
 from anyio import to_thread
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response, status
 from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.orm import Session
 
-from .api import StorageDep, commit_or_conflict, create_artifact_record, fetch_or_404
+from .api import StorageDep, WorkerAuthDep, commit_or_conflict, create_artifact_record, fetch_or_404
 from .auth import (
     LOCAL_PASSWORD_SENTINEL,
     ROLE_SCOPES,
@@ -33,6 +33,7 @@ from .config import get_settings
 from .database import get_session
 from .extraction_summary import summarize_payload
 from .library import LibraryMaterializer
+from .run_facts import latest_method, measured_method, refresh_run_facts
 from .run_summary import METRIC_KEYS, select_run_extraction, summary_basis
 from .models import (
     ArtifactRole,
@@ -64,9 +65,11 @@ from .models import (
     WebhookDestination,
 )
 from .sciex import require_sciex_run
+from .sdrf import fill_blank_cells
 from .pipeline import enqueue_webhook_deliveries, schedule_source_pipeline
 from .processing import reconcile_processing_rule
 from .schemas import (
+    AcquisitionWrite,
     AgentHeartbeat,
     AgentRead,
     AgentRegister,
@@ -500,6 +503,10 @@ def create_extraction_result(
         session.add(result)
     artifact.metadata_json = {**artifact.metadata_json, "latest_extraction": summarize_payload(payload.payload)}
     artifact.run.metadata_json = {key: value for key, value in artifact.run.metadata_json.items() if key not in METRIC_KEYS}
+    if artifact.role == ArtifactRole.SOURCE and payload.result_type == "metadata":
+        artifact.metadata_json = {**artifact.metadata_json, "acquisition_method": measured_method(payload.payload)}
+        refresh_run_facts(artifact.run)
+        fill_blank_cells(artifact.run)
     if existing is None:
         event = EventOutbox(
             topic="artifact.metadata_extracted",
@@ -549,6 +556,50 @@ def latest_extraction_result(
     if result is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "No extraction result exists")
     return result
+
+
+@platform_router.get("/acquisition-queue", tags=["extraction"])
+def list_unread_acquisitions(
+    session: SessionDep, _worker_auth: WorkerAuthDep, limit: int = Query(20, ge=1, le=100)
+) -> list[dict]:
+    """List original files whose instrument and acquisition date have not been read, newest first."""
+    rows = session.execute(
+        select(Artifact.id, Artifact.format)
+        .where(
+            Artifact.role == ArtifactRole.SOURCE,
+            Artifact.state == ArtifactState.READY,
+            Artifact.library_path.is_not(None),
+            func.json_type(Artifact.metadata_json, "$.acquisition").is_(None),
+        )
+        .order_by(Artifact.created_at.desc(), Artifact.id)
+        .limit(limit)
+    )
+    return [{"id": artifact_id, "format": file_format} for artifact_id, file_format in rows]
+
+
+@platform_router.put("/artifacts/{artifact_id}/acquisition", tags=["extraction"])
+def put_acquisition(
+    artifact_id: str, payload: AcquisitionWrite, session: SessionDep, storage: StorageDep, _worker_auth: WorkerAuthDep
+) -> dict:
+    """Store what the original file says about its acquisition."""
+    artifact = fetch_or_404(session, Artifact, artifact_id)
+    artifact.metadata_json = {
+        **artifact.metadata_json,
+        "acquisition": payload.model_dump(exclude_none=True),
+        "acquisition_method": latest_method(session, artifact),
+    }
+    run = artifact.run
+    refresh_run_facts(run)
+    fill_blank_cells(run)
+    session.flush()
+    LibraryMaterializer(storage).write_run_manifest(run)
+    session.commit()
+    return {
+        "run_id": run.id,
+        "instrument": run.instrument_model,
+        "method": run.acquisition_method,
+        "acquired_at": run.acquired_at,
+    }
 
 
 @platform_router.get("/runs/{run_id}/qc", tags=["extraction"])

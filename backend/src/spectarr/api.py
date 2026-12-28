@@ -7,7 +7,7 @@ import shutil
 import base64
 import binascii
 from collections import Counter
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 from typing import Annotated, Literal, TypeVar
 from urllib.parse import quote
@@ -26,6 +26,7 @@ from .auth import read_operation, require_admin, require_visible, visibility
 from .config import Settings, get_settings
 from .database import get_session
 from .library import LibraryMaterializer
+from .run_facts import method_code
 from .run_summary import run_metadata, select_run_extraction, summary_basis
 from .models import (
     Artifact,
@@ -814,6 +815,39 @@ def write_created_run_manifests(session: Session, storage: LocalArtifactStorage,
     materializer.write_catalog(session)
 
 
+def contains(column, text: str):
+    term = text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return column.ilike(f"%{term}%", escape="\\")
+
+
+def matches_word(word: str):
+    """Match a word in the names, files, checksum, instrument, method, or SDRF values of a run."""
+    about_sample = func.json_each(Sample.metadata_json).table_valued("value").alias("about_sample")
+    about_run = func.json_each(Run.metadata_json, "$.sdrf").table_valued("value").alias("about_run")
+    sample = or_(
+        contains(Sample.name, word),
+        select(1).select_from(about_sample).where(contains(about_sample.c.value, word)).exists(),
+    )
+    return or_(
+        Run.id == word,
+        contains(Run.name, word),
+        contains(Run.instrument_model, word),
+        contains(Run.acquisition_method, word),
+        select(1).select_from(about_run).where(contains(about_run.c.value, word)).exists(),
+        Run.experiment.has(contains(Experiment.name, word)),
+        Run.experiment.has(Experiment.project.has(contains(Project.name, word))),
+        Run.sample.has(sample),
+        Run.sample_links.any(RunSample.sample.has(sample)),
+        Run.instrument.has(contains(Instrument.name, word)),
+        Run.artifacts.any(or_(
+            contains(Artifact.original_filename, word),
+            contains(Artifact.library_path, word),
+            Artifact.id == word,
+            Artifact.sha256 == word.lower().removeprefix("sha256:"),
+        )),
+    )
+
+
 @router.get("/runs", tags=["runs"])
 def list_runs(
     request: Request,
@@ -823,6 +857,10 @@ def list_runs(
     sample_id: str | None = None,
     query: str | None = None,
     assignment_status: str | None = None,
+    instrument: str | None = None,
+    method: str | None = None,
+    acquired_after: date | None = None,
+    acquired_before: date | None = None,
     offset: int = Query(0, ge=0),
     limit: int = Query(100, ge=1, le=500),
     page: bool = False,
@@ -830,32 +868,27 @@ def list_runs(
     statement = select(Run).where(visibility(request.state.principal, Run))
     if project_id:
         statement = statement.where(Run.experiment.has(project_id=project_id))
-    if sample_id:
-        statement = statement.where(or_(Run.sample_id == sample_id, Run.sample_links.any(sample_id=sample_id)))
-    if query and query.strip():
-        term = query.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-        pattern = f"%{term}%"
-        def matches(column):
-            return column.ilike(pattern, escape="\\")
-        statement = statement.where(or_(
-            Run.id == query.strip(),
-            matches(Run.name),
-            Run.experiment.has(matches(Experiment.name)),
-            Run.experiment.has(Experiment.project.has(matches(Project.name))),
-            Run.sample.has(matches(Sample.name)),
-            Run.sample_links.any(RunSample.sample.has(matches(Sample.name))),
-            Run.instrument.has(matches(Instrument.name)),
-            Run.artifacts.any(or_(
-                matches(Artifact.original_filename),
-                matches(Artifact.library_path),
-                Artifact.id == query.strip(),
-                Artifact.sha256 == query.strip().lower().removeprefix("sha256:"),
-            )),
-        ))
     if assignment_status:
         statement = statement.where(Run.assignment_status == assignment_status)
-    counts = {}
+    everything = statement
+    if sample_id:
+        statement = statement.where(or_(Run.sample_id == sample_id, Run.sample_links.any(sample_id=sample_id)))
+    for word in (query or "").split():
+        statement = statement.where(matches_word(word))
+    if instrument:
+        statement = statement.where(contains(Run.instrument_model, instrument))
+    if method:
+        statement = statement.where(func.lower(Run.acquisition_method) == method_code(method).lower())
+    if acquired_after:
+        statement = statement.where(Run.acquired_at >= datetime.combine(acquired_after, time.min))
+    if acquired_before:
+        statement = statement.where(Run.acquired_at < datetime.combine(acquired_before + timedelta(days=1), time.min))
+    counts, choices = {}, {}
     if page:
+        # Choices for the filters come from the whole list, so picking one does not hide the others.
+        for name, column in (("instruments", Run.instrument_model), ("methods", Run.acquisition_method)):
+            values = everything.with_only_columns(column).where(column.is_not(None)).distinct().order_by(column)
+            choices[name] = list(session.scalars(values))
         counts = dict(session.execute(
             select(Run.experiment_id, func.count(Run.id))
             .where(Run.id.in_(statement.with_only_columns(Run.id)))
@@ -868,7 +901,7 @@ def list_runs(
         statement.options(*run_view_options()).order_by(Run.created_at.desc(), Run.id).offset(offset).limit(limit)
     )]
     if page:
-        return {"items": rows, "total": total, "next_offset": offset + len(rows) if offset + len(rows) < total else None, "experiment_counts": counts}
+        return {"items": rows, "total": total, "next_offset": offset + len(rows) if offset + len(rows) < total else None, "experiment_counts": counts, **choices}
     return rows
 
 
@@ -2296,7 +2329,8 @@ def run_view(run: Run, *, full: bool = False) -> dict:
         "projectName": run.experiment.project.name,
         "experimentName": run.experiment.name,
         "sampleName": ", ".join(link["sample_name"] for link in sample_links) or "Unassigned",
-        "instrument": run.instrument.name if run.instrument else "Unknown",
+        "instrument": run.instrument_model or (run.instrument.name if run.instrument else "Unknown"),
+        "acquisitionMethod": run.acquisition_method,
         "acquiredAt": run.acquired_at.isoformat() if run.acquired_at else None,
         "importedAt": run.created_at.isoformat(),
         "status": run_status,

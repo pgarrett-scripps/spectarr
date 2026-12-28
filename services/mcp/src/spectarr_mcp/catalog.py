@@ -272,7 +272,7 @@ TOOLS = [
     },
     {
         "name": "search_runs",
-        "description": "Find runs by names, original filenames, library paths, exact run or artifact IDs, or full SHA-256 (optionally prefixed sha256:). Returns items, total, and next_offset. Follow next_offset until null to enumerate all matches.",
+        "description": "Find runs. Every word in query must match a name, filename, library path, instrument, method, SDRF value (organism, tissue, disease, label), exact run or artifact ID, or full SHA-256 (optionally prefixed sha256:). Returns items, total, and next_offset. Follow next_offset until null to enumerate all matches.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -280,6 +280,10 @@ TOOLS = [
                 "project_id": {"type": "string"},
                 "experiment_id": {"type": "string"},
                 "sample_id": {"type": "string"},
+                "instrument": {"type": "string", "description": "Instrument model or a part of it, such as timsTOF"},
+                "method": {"type": "string", "description": "Acquisition method: DDA, DIA, PRM or SRM"},
+                "acquired_after": {"type": "string", "format": "date", "description": "First acquisition day, YYYY-MM-DD"},
+                "acquired_before": {"type": "string", "format": "date", "description": "Last acquisition day, YYYY-MM-DD"},
                 "offset": {"type": "integer", "minimum": 0, "default": 0},
                 "limit": {"type": "integer", "minimum": 1, "maximum": 100, "default": 25},
             },

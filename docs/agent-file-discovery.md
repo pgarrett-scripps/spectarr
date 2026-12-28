@@ -7,7 +7,7 @@ The end-to-end MCP acceptance runner is `scripts/agent-acceptance.py`. It checks
 ## Agent workflow
 
 1. Call `list_projects` and optionally `list_experiments` to discover scope IDs.
-2. Call `search_runs` with a project or experiment ID and a query. Search matches run, project, experiment, sample, and instrument names, original filenames, and managed library paths. Exact run IDs, artifact IDs, and full SHA-256 digests are also supported. A digest can start with `sha256:`.
+2. Call `search_runs` with a project or experiment ID and a query. Every word must match a run, project, experiment, sample, or instrument name, an original filename, a managed library path, the acquisition method, or an SDRF value such as organism, tissue, or disease. Use `instrument`, `method`, `acquired_after`, and `acquired_before` to narrow the result. Exact run IDs, artifact IDs, and full SHA-256 digests are also supported. A digest can start with `sha256:`.
 3. Read `items`, `total`, and `next_offset`. If you need all results, keep the same filters and pass `next_offset` as `offset` until it is null. A single page is not the full library. Offset pagination is a live view, not a frozen snapshot.
 4. Call `list_run_artifacts` to choose the source or the appropriate derivative. Two runs can reference identical content. Matching checksums do not imply that the runs have the same biological sample or acquisition context.
 5. Call `resolve_artifact` with that artifact ID. Inspect availability and location before opening it.

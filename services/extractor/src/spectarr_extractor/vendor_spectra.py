@@ -29,12 +29,17 @@ def rawbridge_module() -> ModuleType:
     return rawbridge
 
 
+def acquisition_path(path: Path) -> Path:
+    if path.is_dir():
+        # A SCIEX run is stored as a folder that holds its .wiff file and the companions.
+        return next((item for item in path.iterdir() if item.suffix.lower() == ".wiff" and item.is_file()), path)
+    return path
+
+
 def open_run(path: Path) -> Any:
     """Open an acquisition with the settings shared by the index and the viewer."""
     settings: dict[str, Any] = {}
-    if path.is_dir():
-        # A SCIEX run is stored as a folder that holds its .wiff file and the companions.
-        path = next((item for item in path.iterdir() if item.suffix.lower() == ".wiff" and item.is_file()), path)
+    path = acquisition_path(path)
     if path.is_file():
         with path.open("rb") as stream:
             if stream.read(len(_THERMO_MAGIC)) == _THERMO_MAGIC:
