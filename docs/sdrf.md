@@ -13,7 +13,7 @@ Instrument, acquisition date and method come from the original file when nobody 
 
 ## Importing
 
-An SDRF file fills in the runs whose file names match `comment[data file]`. Folders, capital letters and `.gz` or `.zip` endings do not matter. If no name matches, the name without its ending is tried, then `assay name`. A row that fits several runs is not used. Import into one experiment when a project has files with the same name.
+An SDRF file fills in the runs whose file names match `comment[data file]`. Folders, capital letters and `.gz` or `.zip` endings do not matter. If no name matches, the name without its ending is tried. `assay name` only decides between runs with the same file name, or when the row names no file. A row that still fits several runs is not used. Import into one experiment when a project has files with the same name.
 
 - Several files can be imported, for example one per dataset. Importing never clears values, never touches runs that the file does not name, and keeps channels of a labeled run that it does not describe.
 - Rows without a file wait, and fill in the run when it arrives. They never replace values that the run already has.

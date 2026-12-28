@@ -298,7 +298,7 @@ def build_table(runs: Iterable[Run], *, library: bool = False) -> Table:
     for column in REQUIRED_COLUMNS:
         counts.setdefault(column, 1)
     places = {column: index for index, column in enumerate(REQUIRED_COLUMNS)}
-    order = sorted(counts, key=lambda column: (column_group(column), places.get(column, len(places))))
+    order = sorted(counts, key=lambda column: (column_group(column), places.get(column, len(places)), column))
     columns = [column for column in order for _ in range(counts[column])]
     for row in rows:
         for column in order:
@@ -353,7 +353,7 @@ def group_cells(columns: list[str], values: list[str]) -> Cells:
 
 
 def match_rows(runs: list[Run], rows: list[Cells], *, files_only: bool = False) -> list[Run | None]:
-    """Find the run of each row by its file name, or else its assay name. A row stays open when no run or several runs fit."""
+    """Find the run of each row by its file name. The assay name decides between equal names, or when no file is given."""
     exact: defaultdict[str, dict[str, Run]] = defaultdict(dict)
     stems: defaultdict[str, dict[str, Run]] = defaultdict(dict)
     by_assay: defaultdict[str, dict[str, Run]] = defaultdict(dict)
@@ -370,8 +370,10 @@ def match_rows(runs: list[Run], rows: list[Cells], *, files_only: bool = False) 
         known = name not in ("", *RESERVED_VALUES)
         by_file = (exact.get(name) or stems.get(file_stem(name)) or {}) if known else {}
         choices = by_file
-        if len(by_file) != 1:
-            choices = {key: run for key, run in by_name.items() if not by_file or key in by_file}
+        if len(by_file) > 1:
+            choices = {key: run for key, run in by_name.items() if key in by_file}
+        elif not known:
+            choices = by_name
         found.append(next(iter(choices.values())) if len(choices) == 1 else None)
     return found
 
@@ -399,7 +401,8 @@ def add_import(
     dataset = file_dataset(filename)
     same = [
         item for item in earlier
-        if item.filename == filename and item.experiment_id == experiment_id and files & described_files(item.columns, item.rows)
+        if item.filename == filename and item.experiment_id == experiment_id
+        and (files & described_files(item.columns, item.rows) or item.rows == rows)
     ]
     if same:
         dataset = same[0].dataset
@@ -442,9 +445,10 @@ class Changes:
                 values = []
             if values == shown.get(column) or (self.keep and not is_blank(given.get(column, []))):
                 continue
-            if values and is_blank(values) and column not in shown:
+            if is_blank(values) and column not in shown:
                 # An empty new column. Another row can have given it a value already.
-                merged.setdefault(column, values)
+                if values:
+                    merged.setdefault(column, values)
             elif self.replace:
                 merged.pop(column, None)
                 if values:
@@ -510,6 +514,15 @@ def edited_sample(session: Session, run: Run, name: str, sample_id: str | None) 
     return sample, sample.id == sample_id or (sample_id is None and sample in linked)
 
 
+def fill_sample(sample: Sample, typed: Cells, changes: Changes) -> None:
+    """Add what a person typed in a row that now points to this sample."""
+    given = sample_given(sample)
+    for column, values in typed.items():
+        if not is_blank(given.get(column, [])) and given[column] != values:
+            raise ValueError(f'Sample "{source_name(sample)}" already has {column} "{given[column][0]}"')
+    save_sample(sample, typed, Changes(before=changes.before))
+
+
 def imported_sample(session: Session, run: Run, name: str, dataset: str, about: Cells, changes: Changes) -> Sample:
     """Find the sample that an imported row means, or make one. Samples of other runs and datasets are left alone."""
     linked = [link.sample for link in run.sample_links]
@@ -518,16 +531,19 @@ def imported_sample(session: Session, run: Run, name: str, dataset: str, about: 
     for sample in [*linked, *near]:
         if name not in sample_names(sample):
             continue
-        same = bool(dataset) and sample_dataset(sample) == dataset
-        if same or changes.covers(sample) or merge_sample(sample, about, changes) == sample_given_values(sample):
-            if dataset and not sample_dataset(sample) and changes.covers(sample):
+        given = sample_given(sample)
+        stated = {column: values for column, values in about.items() if not is_blank(values)}
+        agrees = all(given.get(column, [DEFAULTS.get(column, MISSING)]) == values for column, values in stated.items())
+        clashes = any(not is_blank(given.get(column, [])) and given[column] != values for column, values in stated.items())
+        ours = changes.covers(sample)
+        if (
+            (dataset and sample_dataset(sample) == dataset) or agrees
+            or (ours and (sample in linked or not changes.keep or not clashes))
+        ):
+            if dataset and not sample_dataset(sample) and ours:
                 sample.metadata_json = {**sample.metadata_json, "sdrf_name": name, "sdrf_dataset": dataset}
             return sample
     return create_sample(session, run.experiment, name, dataset)
-
-
-def sample_given_values(sample: Sample) -> Cells:
-    return {column: values for column, values in sample_given(sample).items() if is_sample_column(column)}
 
 
 def is_link_column(column: str) -> bool:
@@ -551,79 +567,57 @@ def named(cells: Cells, column: str) -> str:
     return "" if value.casefold() in RESERVED_VALUES else value
 
 
-def plan_links(
-    session: Session, run: Run, rows: list[Cells], own: list[Cells], shared: Cells, shown: list[Cells], changes: Changes,
-    dataset: str, sample_ids: list[str | None],
-) -> list[dict[str, Any]]:
-    """Work out the samples of a run after a change. An empty list leaves them as they are."""
-    current = list(run.sample_links)
-    replaceable = is_placeholder(run)
-    links: dict[tuple[str, str], dict[str, Any]] = {}
-    for cells, extra, sample_id in zip(rows, own, sample_ids, strict=True):
-        name, label = named(cells, SOURCE_COLUMN), named(cells, LABEL_COLUMN)
-        about = {column: values for column, values in cells.items() if is_sample_column(column)}
-        extra = {column: [value for value in values if value] for column, values in extra.items()}
-        if not name:
-            continue
-        if changes.replace and not current and name == run.name and all(
-            values == shown[0].get(column) or (is_blank(values) and column not in shown[0])
-            for column, values in {**about, **extra}.items()
-        ):
-            continue
-        fits = [link for link in current if name in sample_names(link.sample) and label in ("", link.label)]
-        fits.sort(key=lambda link: link.sample_id != sample_id)
-        old = fits[0] if fits else None
-        if old is None and not changes.replace:
-            # Without a label it is unknown which channel of the run is meant.
-            if not label and any(link.label != LABEL_FREE for link in current):
-                continue
-            if changes.keep and current and not replaceable:
-                continue
-        if changes.replace:
-            sample, describes = edited_sample(session, run, name, sample_id)
-            if describes:
-                save_sample(sample, about, changes if sample_id or not current else Changes(before=changes.before))
-        elif changes.keep and old:
-            sample = old.sample
-            if changes.covers(sample) or (dataset and sample_dataset(sample) == dataset):
-                save_sample(sample, about, changes)
-        else:
-            sample = imported_sample(session, run, name, dataset, about, changes)
-            save_sample(sample, about, changes)
-        if old is None or old.sample_id != sample.id:
-            same = [link for link in current if link.sample_id == sample.id]
-            old = same[0] if len(same) == 1 else None
-        label = label or (old.label if old else LABEL_FREE)
-        values = {} if changes.replace or old is None else link_given(old)
-        for column, value in extra.items():
-            kept = values.get(column, [])
-            if value and not (is_blank(value) and kept) and not (changes.keep and not is_blank(kept)):
-                values[column] = value
-        for column, value in shared.items():
-            if changes.replace or not is_blank(value):
-                values.pop(column, None)
-        links.setdefault((sample.id, label), {
-            "sample": sample, "label": label, "role": old.role if old else "analyte",
-            "metadata_json": link_metadata(old.metadata_json if old else {}, values),
-        })
-    if not links:
-        return []
-    planned = list(links.values())
-    if not changes.replace:
-        labels = {item["label"] for item in planned}
-        samples = {item["sample"].id for item in planned}
-        # Channels that the file does not describe stay. A run is either label free or labeled.
-        planned.extend(
-            {"sample": link.sample, "label": link.label, "role": link.role, "metadata_json": link.metadata_json}
-            for link in current
-            if link.label not in labels and link.sample_id not in samples and LABEL_FREE not in {link.label, *labels}
-        )
-    return [{**item, "position": position} for position, item in enumerate(planned)]
+@dataclass
+class Channel:
+    """One sample in a run, with every value of the run that applies to it."""
+
+    sample: Sample | None
+    label: str = LABEL_FREE
+    role: str = "analyte"
+    metadata: dict[str, Any] = field(default_factory=dict)
+    values: Cells = field(default_factory=dict)
+    shown: Cells = field(default_factory=dict)
+
+
+def common_cells(items: list[Cells]) -> Cells:
+    return {column: values for column, values in items[0].items() if all(item.get(column) == values for item in items)}
+
+
+def read_channels(run: Run) -> list[Channel]:
+    if not run.sample_links:
+        return [Channel(None, values=run_given(run), shown=row_cells(run, None))]
+    return [
+        Channel(link.sample, link.label, link.role, link.metadata_json, {**run_given(run), **link_given(link)}, row_cells(run, link))
+        for link in run.sample_links
+    ]
+
+
+def write_channels(session: Session, run: Run, channels: list[Channel]) -> None:
+    """Store a value in the run when all its samples share it, and otherwise in the links. No value gets lost."""
+    linked = [channel for channel in channels if channel.sample]
+    shared = common_cells([channel.values for channel in channels])
+    if linked:
+        shared = {column: values for column, values in shared.items() if not is_link_column(column)}
+        planned = [
+            {
+                "sample": channel.sample, "label": channel.label, "role": channel.role, "position": position,
+                "metadata_json": link_metadata(
+                    channel.metadata, {column: values for column, values in channel.values.items() if column not in shared}
+                ),
+            }
+            for position, channel in enumerate(linked)
+        ]
+        save_links(session, run, planned)
+    names = {name for names in RUN_NAMES.values() for name in names}
+    run.metadata_json = {
+        **{key: value for key, value in run.metadata_json.items() if key not in names},
+        "sdrf": {column: stored(values) for column, values in shared.items()},
+    }
 
 
 def save_links(session: Session, run: Run, planned: list[dict[str, Any]]) -> None:
-    current = {(link.sample_id, link.label): link for link in run.sample_links}
-    if [(item["sample"].id, item["label"]) for item in planned] == list(current):
+    current = [(link.sample_id, link.label) for link in run.sample_links]
+    if [(item["sample"].id, item["label"]) for item in planned] == current:
         for link, item in zip(run.sample_links, planned, strict=True):
             link.metadata_json = item["metadata_json"]
         return
@@ -640,6 +634,77 @@ def save_links(session: Session, run: Run, planned: list[dict[str, Any]]) -> Non
         session.expire(run.experiment, ["samples"])
 
 
+def update_channel(run: Run, channel: Channel, cells: Cells, changes: Changes) -> None:
+    new = {column: values for column, values in cells.items() if column not in OWN_COLUMNS and not is_sample_column(column)}
+    if new.get(ASSAY_COLUMN) in ([run.name], [f"{run.name} {run.id[:8]}"]):
+        # A name that Spectarr gave because the assay has none, or shares it with another run.
+        new[ASSAY_COLUMN] = channel.shown[ASSAY_COLUMN]
+    merged = changes.merge(channel.values, channel.shown, new)
+    for column in SAMPLE_NAMES:
+        # An emptied cell also hides the value that the sample has for it.
+        if changes.replace and new.get(column) == [""] and column not in merged:
+            merged[column] = [MISSING]
+    channel.values = merged
+
+
+def find_channels(
+    session: Session, run: Run, current: list[Channel], cells: Cells, changes: Changes, dataset: str, sample_id: str | None
+) -> list[Channel]:
+    """Find or make the samples in the run that a row describes, and update them. An unclear row has none."""
+    linked = [channel for channel in current if channel.sample]
+    name, label = named(cells, SOURCE_COLUMN), named(cells, LABEL_COLUMN)
+    about = {column: values for column, values in cells.items() if is_sample_column(column)}
+    if not name:
+        return []
+    if not linked and name == run.name and all(
+        is_blank(values) or values == current[0].shown.get(column) for column, values in about.items()
+    ):
+        # The table shows a run without a sample under its own name.
+        return []
+    fits = [channel for channel in linked if channel.sample and name in sample_names(channel.sample) and label in ("", channel.label)]
+    fits.sort(key=lambda channel: channel.sample is not None and channel.sample.id != sample_id)
+    if not fits and not changes.replace:
+        # Without a label it is unknown which channel of the run is meant.
+        if not label and any(channel.label != LABEL_FREE for channel in linked):
+            return []
+        if changes.keep and linked and not is_placeholder(run):
+            return []
+    if changes.replace:
+        before = next((channel for channel in linked if channel.sample and channel.sample.id == sample_id), None)
+        sample, describes = edited_sample(session, run, name, sample_id)
+        if describes and (sample_id or not linked):
+            save_sample(sample, about, changes)
+        elif describes:
+            save_sample(sample, about, Changes(before=changes.before))
+        else:
+            old_values = before.shown if before else current[0].shown if not linked else {}
+            fill_sample(sample, {
+                column: values for column, values in about.items() if not is_blank(values) and values != old_values.get(column)
+            }, changes)
+        fits = fits[:1]
+    elif changes.keep and fits and fits[0].sample:
+        sample = fits[0].sample
+        if changes.covers(sample) or (dataset and sample_dataset(sample) == dataset):
+            save_sample(sample, about, changes)
+    else:
+        sample = imported_sample(session, run, name, dataset, about, changes)
+        save_sample(sample, about, changes)
+    if fits:
+        # A row without a label describes every channel of its sample.
+        return [replace_channel(channel, sample, label) for channel in fits]
+    same = [channel for channel in linked if channel.sample is sample]
+    if changes.replace and len(same) == 1:
+        return [replace_channel(same[0], sample, label)]
+    return [Channel(
+        sample, label or LABEL_FREE, values=common_cells([channel.values for channel in current]),
+        shown=common_cells([channel.shown for channel in current]) | {ASSAY_COLUMN: current[0].shown[ASSAY_COLUMN]},
+    )]
+
+
+def replace_channel(channel: Channel, sample: Sample, label: str) -> Channel:
+    return Channel(sample, label or channel.label, channel.role, channel.metadata, channel.values, channel.shown)
+
+
 def store_rows(
     session: Session, run: Run, rows: list[Cells], changes: Changes, dataset: str = "", sample_ids: list[str | None] | None = None
 ) -> None:
@@ -647,47 +712,35 @@ def store_rows(
     if run.sample and not run.sample_links:
         run.sample_links.append(RunSample(sample=run.sample, label=LABEL_FREE, role="analyte", position=0, metadata_json={}))
         session.flush()
-    shown = [row_cells(run, link) for link in run_links(run)]
-    given = run_given(run)
-
-    # A value that every row shares belongs to the run. Other values belong to one sample in the run.
-    shared: Cells = {}
-    own: list[Cells] = [{} for _ in rows]
-    for column in dict.fromkeys(column for cells in rows for column in cells):
-        if column in OWN_COLUMNS or is_sample_column(column):
-            continue
-        values = [cells.get(column, []) for cells in rows]
-        if column == ASSAY_COLUMN and all(value in ([run.name], [f"{run.name} {run.id[:8]}"]) for value in values):
-            # A name that Spectarr gave.
-            values = [shown[0][ASSAY_COLUMN]] * len(rows)
-        if not is_link_column(column) and all(value == values[0] for value in values):
-            shared[column] = values[0]
-        elif not (changes.keep and not is_blank(given.get(column, []))):
-            for target, value in zip(own, values, strict=True):
-                target[column] = value
-
-    planned = plan_links(session, run, rows, own, shared, shown, changes, dataset, sample_ids or [None] * len(rows))
-    if planned:
-        save_links(session, run, planned)
-        given = {column: values for column, values in given.items() if column not in own[0]}
-    differs = ["\0"]
-    common = {
-        column: shown[0].get(column, differs) if all(cells.get(column) == shown[0].get(column) for cells in shown) else differs
-        for column in dict.fromkeys(column for cells in shown for column in cells)
-    }
-    merged = changes.merge(given, common, shared)
-    if changes.replace:
-        for column in SAMPLE_NAMES:
-            # An emptied cell also hides the value that the sample has for it.
-            if column in shared and column not in merged and shared[column] != common.get(column) and not is_sample_column(column):
-                merged[column] = [MISSING]
-    if DATE_COLUMN in given and DATE_COLUMN not in merged:
+    current = read_channels(run)
+    had_date = any(DATE_COLUMN in channel.values for channel in current)
+    channels: dict[tuple[str, str], Channel] = {}
+    for cells, sample_id in zip(rows, sample_ids or [None] * len(rows), strict=True):
+        for channel in find_channels(session, run, current, cells, changes, dataset, sample_id):
+            if channel.sample and (channel.sample.id, channel.label) not in channels:
+                update_channel(run, channel, cells, changes)
+                channels[(channel.sample.id, channel.label)] = channel
+    result = list(channels.values())
+    if not result:
+        result = current
+        if any(named(cells, LABEL_COLUMN) for cells in rows) and any(channel.label != LABEL_FREE for channel in current):
+            # The rows describe other channels than the run has.
+            return
+        # Only the values that all rows share can be placed.
+        for channel in result:
+            update_channel(run, channel, common_cells(rows), changes)
+    elif not changes.replace:
+        labels = {channel.label for channel in result}
+        # Channels that the file does not describe stay. A run is either label free or labeled.
+        kept = [
+            channel for channel in current
+            if channel.sample and channel.label not in labels and LABEL_FREE not in {channel.label, *labels}
+        ]
+        order = {(channel.sample.id, channel.label): index for index, channel in enumerate(current) if channel.sample}
+        result = sorted([*result, *kept], key=lambda item: order.get((item.sample.id if item.sample else "", item.label), len(order)))
+    write_channels(session, run, result)
+    if had_date and not any(DATE_COLUMN in channel.values for channel in result):
         run.acquired_at = None
-    names = {name for names in RUN_NAMES.values() for name in names}
-    run.metadata_json = {
-        **{key: value for key, value in run.metadata_json.items() if key not in names},
-        "sdrf": {column: stored(values) for column, values in merged.items()},
-    }
     refresh_run_facts(run)
     session.flush()
 
@@ -784,7 +837,7 @@ def move_samples(session: Session, run: Run, links: list[RunSample]) -> None:
         old = link.sample
         sample = next((item for item in run.experiment.samples if item is old or (
             source_name(item) == source_name(old) and (
-                item.metadata_json == old.metadata_json or (sample_dataset(old) and sample_dataset(item) == sample_dataset(old))
+                sample_given(item) == sample_given(old) and sample_dataset(item) == sample_dataset(old)
             )
         )), None)
         if sample is None:
@@ -798,3 +851,4 @@ def move_samples(session: Session, run: Run, links: list[RunSample]) -> None:
     session.flush()
     run.sample_links.extend(RunSample(**copy) for copy in copies)
     run.sample = copies[0]["sample"] if copies else None
+    session.flush()

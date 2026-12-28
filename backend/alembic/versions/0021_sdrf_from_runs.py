@@ -25,6 +25,10 @@ ACCESSION = re.compile(r"(?:RPXD|PXD|JPST|MSV|IPX|PASS)\d{4,}", re.IGNORECASE)
 PADDING = {"", "not available", "not applicable"}
 
 
+def is_sample_column(column: str) -> bool:
+    return column.startswith("characteristics[") and column != "characteristics[pooled sample]"
+
+
 def group(columns: list[str], values: list[str]) -> dict[str, str | list[str]]:
     cells: dict[str, list[str]] = {}
     for column, value in zip(columns, values):
@@ -78,31 +82,39 @@ def upgrade() -> None:
             )
         ]
         by_run: dict[str, list[tuple[dict, str | None, str]]] = {}
-        described: set[str] = set()
+        about_samples: dict[str, dict] = {}
         for values, run_id, sample_id in table:
             cells = group(columns, values)
-            if sample_id and sample_id not in described:
-                described.add(sample_id)
-                found = {key: value for key, value in cells.items() if key.startswith("characteristics[") and value != "not available"}
-                dataset = cells.get("comment[proteomexchange accession number]") or (accession.group().upper() if accession else None)
-                if isinstance(dataset, str) and dataset not in PADDING and "source name" in names:
-                    found.update({"sdrf_name": values[names.index("source name")], "sdrf_dataset": dataset})
-                update("samples", sample_id, lambda old: {**old, **found})
+            if sample_id:
+                found = about_samples.setdefault(sample_id, {})
+                for key, value in cells.items():
+                    if is_sample_column(key) and value != "not available":
+                        found.setdefault(key, value)
+                # Imports from PRIDE noted the dataset of each run. One old table could hold several datasets.
+                noted = connection.execute(sa.text("SELECT json_extract(metadata_json, '$.accession') FROM runs WHERE id = :id"), {"id": run_id}).scalar()
+                dataset = cells.get("comment[proteomexchange accession number]")
+                dataset = dataset if isinstance(dataset, str) and dataset not in PADDING else noted
+                dataset = dataset or (accession.group().upper() if accession else None)
+                if dataset and "source name" in names:
+                    found.setdefault("sdrf_name", values[names.index("source name")])
+                    found.setdefault("sdrf_dataset", dataset)
             if run_id:
                 label = values[names.index("comment[label]")] if "comment[label]" in names else ""
                 by_run.setdefault(run_id, []).append((cells, sample_id, label or "label free sample"))
+        for sample_id, found in about_samples.items():
+            update("samples", sample_id, lambda old: {**old, **found})
         for run_id, rows in by_run.items():
             about = [
                 {
                     key: value for key, value in cells.items()
-                    if key not in OWN_COLUMNS and not key.startswith("characteristics[") and (key != "assay name" or value != "not available")
+                    if key not in OWN_COLUMNS and not is_sample_column(key) and (key != "assay name" or value != "not available")
                 }
                 for cells, _, _ in rows
             ]
             # A value that all samples of a run share belongs to the run. The others belong to one sample in the run.
             shared = {
                 key: value for key, value in about[0].items()
-                if not key.startswith("factor value[") and all(item.get(key) == value for item in about)
+                if not key.startswith(("factor value[", "characteristics[")) and all(item.get(key) == value for item in about)
             }
             update("runs", run_id, lambda old: {**old, "sdrf": {**{
                 key: value for key, value in old.get("sdrf", {}).items() if not any(key in item for item in about)

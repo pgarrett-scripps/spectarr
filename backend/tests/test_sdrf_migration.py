@@ -27,6 +27,9 @@ def test_old_tables_move_into_runs_and_samples(tmp_path):
         (["S1", "homo sapiens", "TMT126", "Astral", "a.raw", "ms-proteomics v1.1.0", "human v1.1.0", "high", "a_126", "b1"], "run", "s1"),
         (["S2", "homo sapiens", "TMT127N", "Astral", "a.raw", "ms-proteomics v1.1.0", "human v1.1.0", "low", "a_127", "b2"], "run", "s2"),
         (["S3", "homo sapiens", "TMT126", "Astral", "later.raw", "ms-proteomics v1.1.0", "human v1.1.0", "low", "later", "b3"], None, None),
+        # Added to the same table by an import of another dataset. Its first row lacks the organism.
+        (["P1", "not available", "label free sample", "HF", "p.raw", "ms-proteomics v1.1.0", "", "", "p", ""], "pride", "p1"),
+        (["P1", "mus musculus", "label free sample", "HF", "p.raw", "ms-proteomics v1.1.0", "", "", "p", ""], "pride", "p1"),
     ]
     with engine.begin() as connection:
         def insert(table, **values):
@@ -37,6 +40,8 @@ def test_old_tables_move_into_runs_and_samples(tmp_path):
         insert("projects", id="project", name="Old", metadata_json="{}")
         insert("experiments", id="experiment", project_id="project", name="One")
         insert("runs", id="run", experiment_id="experiment", name="a", source_class="vendor", metadata_json='{"sdrf": {"comment[sdrf template]": "human v1.1.0"}, "note": 1}')
+        insert("runs", id="pride", experiment_id="experiment", name="p", source_class="vendor", metadata_json='{"accession": "PXD000002"}')
+        insert("samples", id="p1", experiment_id="experiment", name="P1", metadata_json="{}")
         for name, label in (("s1", "TMT126"), ("s2", "TMT127N")):
             insert("samples", id=name, experiment_id="experiment", name=name.upper(), metadata_json='{"organism": "human"}')
             insert("run_samples", id=f"link-{name}", run_id="run", sample_id=name, position=0, label=label, role="analyte", metadata_json="{}")
@@ -48,8 +53,9 @@ def test_old_tables_move_into_runs_and_samples(tmp_path):
             insert("sdrf_rows", id=f"row-{position}", document_id="document", position=position, values=json.dumps(values), run_id=run_id, sample_id=sample_id)
     upgrade_database(url)
     with engine.connect() as connection:
-        run = json.loads(connection.exec_driver_sql("SELECT metadata_json FROM runs").scalar())
+        run = json.loads(connection.exec_driver_sql("SELECT metadata_json FROM runs WHERE id = 'run'").scalar())
         sample = json.loads(connection.exec_driver_sql("SELECT metadata_json FROM samples WHERE id = 's1'").scalar())
+        other = json.loads(connection.exec_driver_sql("SELECT metadata_json FROM samples WHERE id = 'p1'").scalar())
         links = [json.loads(value) for value in connection.exec_driver_sql("SELECT metadata_json FROM run_samples ORDER BY id").scalars()]
         kept = connection.exec_driver_sql('SELECT filename, dataset, "columns", "rows" FROM sdrf_imports').one()
         tables = set(connection.exec_driver_sql("SELECT name FROM sqlite_master").scalars())
@@ -59,6 +65,7 @@ def test_old_tables_move_into_runs_and_samples(tmp_path):
     }
     assert sample["characteristics[organism]"] == "homo sapiens"
     assert (sample["sdrf_name"], sample["sdrf_dataset"]) == ("S1", "PXD000001")
+    assert other == {"characteristics[organism]": "mus musculus", "sdrf_name": "P1", "sdrf_dataset": "PXD000002"}
     # Values that differ between the channels of a run stay with their channel.
     assert links == [
         {"factor value[dose]": "high", "comment[batch]": "b1", "sdrf": {"assay name": "a_126"}},

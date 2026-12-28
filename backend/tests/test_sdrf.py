@@ -599,3 +599,74 @@ async def test_repeated_row_is_rejected_and_a_sample_can_be_unassigned(client: A
     assert (response.status_code, response.json()["detail"]) == (422, "Row 2 repeats a sample and label of the same run")
     response = await client.patch(f"/api/v1/runs/{run_id}/assignment", json={"experiment_id": experiment, "sample_id": None})
     assert response.json()["sample_links"] == []
+
+
+async def test_waiting_row_does_not_use_a_different_sample_with_the_same_name(client: AsyncClient) -> None:
+    study = await Study.create(client, "Waiting name")
+    experiment = await study.experiment("One")
+    mouse, _ = await make_sample(client, experiment, "a", "a.raw", "Sample 1", organism="mus musculus")
+    await study.load("s.sdrf.tsv", ["source name", ORGANISM, FILE], ["Sample 1", "homo sapiens", "b.raw"])
+    human = await study.run(experiment, "b.raw")
+    found = cells(await study.table())
+    assert (found[mouse][ORGANISM], found[human][ORGANISM]) == ("mus musculus", "homo sapiens")
+
+
+async def test_moved_upload_gets_the_rows_that_wait_in_its_new_project(client: AsyncClient) -> None:
+    wrong, right = await Study.create(client, "Wrong project"), await Study.create(client, "Right project")
+    target = await right.experiment("One")
+    await right.load("s.sdrf.tsv", ["source name", ORGANISM, FILE], ["liver", "homo sapiens", "a.raw"])
+    run_id, _ = await make_sample(client, await wrong.experiment("One"), "a", "a.raw", "a")
+    assert (await client.patch(f"/api/v1/runs/{run_id}/assignment", json={"experiment_id": target})).status_code == 200
+    found = cells(await right.table())[run_id]
+    assert (found["source name"], found[ORGANISM]) == ("liver", "homo sapiens")
+
+
+async def test_edited_sample_keeps_its_values_when_it_moves_next_to_its_dataset(client: AsyncClient) -> None:
+    study = await Study.create(client, "Same dataset")
+    first, second = await study.experiment("One"), await study.experiment("Two")
+    moved, stays = await study.run(first, "a.raw"), await study.run(second, "b.raw")
+    await study.load("PXD000001.sdrf.tsv", ["source name", ORGANISM, FILE], ["S1", "homo sapiens", "a.raw"], ["S1", "homo sapiens", "b.raw"])
+    table = await study.table(experiment_id=first)
+    change(table, 0, ORGANISM, "mus musculus")
+    await study.save(table)
+    assert (await client.patch(f"/api/v1/runs/{moved}/assignment", json={"experiment_id": second})).status_code == 200
+    found = cells(await study.table())
+    assert (found[moved][ORGANISM], found[stays][ORGANISM]) == ("mus musculus", "homo sapiens")
+
+
+async def test_typed_values_reach_a_shared_sample_or_are_refused(client: AsyncClient) -> None:
+    study = await Study.create(client, "Typed")
+    experiment = await study.experiment("One")
+    for name in ("a.raw", "b.raw", "c.raw"):
+        await study.run(experiment, name)
+    table = await study.table()
+    change(table, 0, "source name", "S1")
+    change(table, 1, "source name", "S1")
+    change(table, 1, ORGANISM, "homo sapiens")
+    table = await study.save(table)
+    assert [cells(table)[row["run_id"]][ORGANISM] for row in table["rows"]] == ["homo sapiens", "homo sapiens", "not available"]
+    change(table, 2, "source name", "S1")
+    change(table, 2, ORGANISM, "mus musculus")
+    response = await client.put(study.path, json={"columns": table["columns"], "rows": [
+        {key: row[key] for key in ("values", "run_id", "sample_id")} for row in table["rows"]
+    ]})
+    assert (response.status_code, response.json()["detail"]) == (422, 'Sample "S1" already has characteristics[organism] "homo sapiens"')
+
+
+async def test_one_sample_can_be_in_two_channels(client: AsyncClient) -> None:
+    study = await Study.create(client, "Bridge")
+    await study.run(await study.experiment("One"), "plex.raw")
+    columns = ["source name", LABEL, FILE, "factor value[dose]"]
+    await study.load("s.sdrf.tsv", columns, ["Pool", "TMT126", "plex.raw", "low"])
+    table = await study.load("t.sdrf.tsv", columns, ["Pool", "TMT131", "plex.raw", "high"])
+    place = table["columns"].index
+    assert [(row["values"][place(LABEL)], row["values"][place("factor value[dose]")]) for row in table["rows"]] == [("TMT126", "low"), ("TMT131", "high")]
+    table = await study.load("u.sdrf.tsv", ["source name", ORGANISM, FILE], ["Pool", "homo sapiens", "plex.raw"])
+    assert [row["values"][table["columns"].index(ORGANISM)] for row in table["rows"]] == ["homo sapiens"] * 2
+
+
+async def test_row_for_a_missing_file_does_not_use_a_run_with_the_same_assay_name(client: AsyncClient) -> None:
+    study = await Study.create(client, "Assay names")
+    run_id = await study.run(await study.experiment("One"), "a.raw", "run 1")
+    table = await study.load("s.sdrf.tsv", ["source name", ORGANISM, FILE, "assay name"], ["S9", "homo sapiens", "missing.raw", "run 1"])
+    assert (table["matched_rows"], cells(table)[run_id][ORGANISM]) == (0, "not available")
