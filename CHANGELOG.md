@@ -2,7 +2,7 @@
 
 All notable changes to Spectarr will be documented in this file. Releases follow Semantic Versioning.
 
-## 0.9.1 - Unreleased
+## 0.9.1 - 2026-12-28
 
 - `spectarr link` connects the library by itself, read-only and with the SSH key that `push` and `get` use. It needs `sshfs`, but no administrator rights, network drive or second password. Copy the new `scripts/spectarr-rsync-gate` to the storage machine to allow it.
 
