@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { api } from '../api/client'
@@ -273,9 +273,27 @@ describe('describing runs', () => {
     expect(dialog.getByRole('button', { name: 'Save' })).toBeDisabled()
     fireEvent.change(dialog.getByLabelText('Dataset'), { target: { value: 'PXD000001' } })
     fireEvent.change(dialog.getByLabelText('Condition'), { target: { value: 'treated' } })
+    // Typing in a field and emptying it again keeps the different values. Only Clear removes them.
+    fireEvent.change(dialog.getByLabelText('Tissue'), { target: { value: 'x' } })
+    fireEvent.change(dialog.getByLabelText('Tissue'), { target: { value: '' } })
+    fireEvent.click(dialog.getByRole('button', { name: 'Clear characteristics[age]' }))
     fireEvent.click(dialog.getByRole('button', { name: 'Save' }))
-    await waitFor(() => expect(api.setRunValues).toHaveBeenCalledWith(runs.map(run => run.id), { condition: 'treated' }, 'PXD000001'))
+    await waitFor(() => expect(api.setRunValues).toHaveBeenCalledWith(runs.map(run => run.id), { condition: 'treated', 'characteristics[age]': '' }, 'PXD000001'))
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+  })
+
+  it('does not select runs that are no longer listed', async () => {
+    auth.user.role = 'operator'
+    mockRunPages(runs)
+    let finish: (runs: Run[]) => void = () => undefined
+    vi.mocked(api.runs).mockReturnValue(new Promise(resolve => { finish = resolve }))
+    renderProject()
+    fireEvent.click(await screen.findByRole('checkbox', { name: 'Select all runs on this page' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Select all 60' }))
+    fireEvent.change(screen.getByRole('textbox', { name: 'Search runs' }), { target: { value: 'Run 59' } })
+    await waitFor(() => expect(screen.queryByText('Run 0')).not.toBeInTheDocument())
+    await act(async () => finish(runs))
+    expect(screen.queryByText('60 selected')).not.toBeInTheDocument()
   })
 
   it('keeps the dialog open when saving fails', async () => {

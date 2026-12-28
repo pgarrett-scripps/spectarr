@@ -39,17 +39,19 @@ export function RunValuesDialog({ runs, onClose, onSaved }: { runs: Run[], onClo
   const field = (name: string) => {
     const set = shared(runs, run => name === DATASET ? run.dataset : run.given[name])
     const current = name === DATASET ? set : shared(runs, run => run.about[name])
-    return <label key={name}>
+    const change = (value: string, unchanged: boolean) => setChanges(current => {
+      const next = { ...current, [name]: value }
+      if (unchanged) delete next[name]
+      return next
+    })
+    const cleared = changes[name] === ''
+    const placeholder = cleared ? 'Cleared' : set === undefined || current === undefined ? 'Different values' : current
+    return <div className="run-value" key={name}><label>
       <span>{capitalized(name)}</span>
-      <input name={name} maxLength={name === DATASET ? 100 : 1000} value={changes[name] ?? set ?? ''} placeholder={set === undefined || current === undefined ? 'Different values' : current} onChange={event => {
-        const value = event.target.value
-        setChanges(current => {
-          const next = { ...current, [name]: value }
-          if (value === set) delete next[name]
-          return next
-        })
-      }} />
+      <input name={name} maxLength={name === DATASET ? 100 : 1000} value={changes[name] ?? set ?? ''} placeholder={placeholder} onChange={event => change(event.target.value, event.target.value === (set ?? ''))} />
     </label>
+      {set === undefined && !changes[name] && <button type="button" className="run-value-clear" aria-label={`${cleared ? 'Keep' : 'Clear'} ${name}`} onClick={() => change('', cleared)}>{cleared ? 'Keep' : 'Clear'}</button>}
+    </div>
   }
 
   return <Dialog title={runs.length === 1 ? 'Set values' : `Set values of ${runs.length} runs`} busy={saving} onClose={onClose}>

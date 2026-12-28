@@ -73,15 +73,22 @@ def carry_notes(connection: sa.Connection) -> None:
     """Turn what agents noted when they stored a run into its dataset and values."""
     datasets = set()
     rows = connection.exec_driver_sql(
-        "SELECT runs.id, runs.metadata_json, experiments.name, projects.name FROM runs "
+        "SELECT runs.id, runs.metadata_json, experiments.name, projects.name, "
+        "CASE WHEN EXISTS (SELECT 1 FROM artifacts WHERE artifacts.run_id = runs.id AND artifacts.role = 'source' "
+        "AND json_extract(artifacts.metadata_json, '$.acquisition.acquired_at') IS NOT NULL) THEN NULL ELSE runs.acquired_at END FROM runs "
         "JOIN experiments ON experiments.id = runs.experiment_id JOIN projects ON projects.id = experiments.project_id"
     ).all()
-    for run_id, raw, experiment, project in rows:
+    for run_id, raw, experiment, project, own_date in rows:
         notes = json.loads(raw or "{}")
         # A folder named after one dataset holds the runs of that dataset.
         named = next((found for text in (experiment, project) if (found := ACCESSION.findall(text))), [])
-        dataset = str(notes.get("accession") or (named[0] if len(named) == 1 else "")).upper() or None
-        given = {}
+        dataset = str(notes.get("accession") or (named[0] if len(named) == 1 else "")).strip()
+        if ACCESSION.fullmatch(dataset):
+            dataset = dataset.upper()
+        elif not re.fullmatch(r"[A-Za-z0-9][\w.-]{0,99}", dataset):
+            dataset = None
+        # A date that the file does not state came from a person or an agent.
+        given = {"comment[acquisition date]": str(own_date)[:19].replace(" ", "T")} if own_date else {}
         for name, column in NOTES.items():
             value = notes.get(name)
             if isinstance(value, str) and value and value != "technical_unassigned":

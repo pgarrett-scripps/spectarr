@@ -50,7 +50,7 @@ export function Datasets() {
         <td className="numeric-cell">{dataset.described_runs.toLocaleString()}</td>
         <td className="wide-only"><SdrfChoice dataset={dataset} disabled={!canEdit || working !== null} onChoose={sdrf => void act(dataset, () => api.chooseSdrf(dataset.id, sdrf))} />{dataset.error && <small className="field-error">{dataset.error}</small>}</td>
         {canEdit && <td className="import-row-action wide-only">
-          {dataset.on_pride && <button type="button" className="icon-button" title="Check PRIDE again" aria-label={`Check PRIDE again for ${dataset.id}`} disabled={working !== null || isWaiting(dataset)} onClick={() => void act(dataset, () => api.refreshDataset(dataset.id))}><RotateCw size={16} /></button>}
+          {dataset.can_look_up && <button type="button" className="icon-button" title="Check PRIDE again" aria-label={`Check PRIDE again for ${dataset.id}`} disabled={working !== null || isWaiting(dataset)} onClick={() => void act(dataset, () => api.refreshDataset(dataset.id))}><RotateCw size={16} /></button>}
           <label className="icon-button" title="Upload SDRF"><Upload size={16} aria-hidden="true" /><input type="file" className="sr-only" accept=".tsv,.txt" aria-label={`Upload SDRF for ${dataset.id}`} disabled={working !== null} onChange={event => {
             const file = event.target.files?.[0]
             event.target.value = ''
@@ -62,7 +62,7 @@ export function Datasets() {
   </>
 }
 
-const isWaiting = (dataset: Dataset) => dataset.on_pride && !dataset.checked_at
+const isWaiting = (dataset: Dataset) => dataset.can_look_up && !dataset.checked_at
 
 function SdrfChoice({ dataset, disabled, onChoose }: { dataset: Dataset, disabled: boolean, onChoose: (sdrf: string) => void }) {
   if (!dataset.sdrf_files.length) return <span className="muted-cell">{isWaiting(dataset) ? 'Checking PRIDE' : dataset.error ? '' : 'None'}</span>

@@ -6,8 +6,11 @@ from __future__ import annotations
 
 import logging
 import re
+import time
 from collections import defaultdict
+from collections.abc import Callable, Iterable
 from datetime import timedelta
+from functools import partial
 from pathlib import PurePosixPath
 from urllib.parse import unquote, urlsplit
 
@@ -17,7 +20,7 @@ from sqlalchemy import or_, select
 from sqlalchemy.orm import Session, selectinload
 
 from . import pride
-from .database import SessionLocal
+from .database import SessionLocal, lock_for_change
 from .library import LibraryMaterializer
 from .locking import maintenance_lock
 from .models import ArtifactRole, Dataset, Run, SdrfFile, utcnow
@@ -30,6 +33,9 @@ PRIDE_ID = re.compile(r"PXD\d{6,9}")
 DATASET_ID = re.compile(r"[A-Za-z0-9][\w.-]{0,99}")
 MAX_SDRF_BYTES = 20 * 1024 * 1024
 RETRY_AFTER = timedelta(minutes=10)
+ARCHIVES = "gz|tgz|zip|tar|7z|rar|bz2|xz"
+ENDINGS = f"{ARCHIVES}|raw|d|wiff|wiff2|scan|mzml|mzxml|mzmlb|mzdata|mgf|ms2|msp|htrms|parquet"
+type Rows = dict[str, dict[str, list[int]]]
 
 
 def clean_id(value: str) -> str | None:
@@ -51,29 +57,37 @@ def set_dataset(session: Session, run: Run, dataset_id: str | None) -> None:
     refresh_run(run)
 
 
-def file_name(value: str) -> str:
-    name = PurePosixPath(value.replace("\\", "/")).name.casefold()
-    return re.sub(r"\.(gz|zip|tar)$", "", name)
+def without(endings: str, name: str) -> str:
+    """Drop known endings. An unknown one can be part of the name, as in plasma_0.5ug."""
+    return re.sub(rf"(?<=.)(\.({endings}))+$", "", name)
 
 
-def rows_by_file(file: SdrfFile) -> tuple[dict[str, list[int]], dict[str, list[int]]]:
-    """Index the rows by file name, and by file name without its ending."""
+def file_path(value: str) -> str:
+    return without(ARCHIVES, value.strip().replace("\\", "/").casefold())
+
+
+def rows_by_file(file: SdrfFile) -> tuple[Rows, Rows]:
+    """Index the rows by file name, and by file name without its ending. Files are told apart by their whole path."""
     position = file.columns.index(FILE_COLUMN)
-    names, stems = defaultdict(list), defaultdict(list)
+    names: Rows = defaultdict(lambda: defaultdict(list))
+    stems: Rows = defaultdict(lambda: defaultdict(list))
     for index, row in enumerate(file.rows):
-        name = file_name(row[position])
-        names[name].append(index)
-        stems[PurePosixPath(name).stem].append(index)
+        path = file_path(row[position])
+        name = PurePosixPath(path).name
+        names[name][path].append(index)
+        stems[without(ENDINGS, name)][path].append(index)
     return names, stems
 
 
-def match_run(run: Run, names: dict[str, list[int]], stems: dict[str, list[int]]) -> list[int]:
+def match_run(run: Run, names: Rows, stems: Rows) -> list[int]:
     for artifact in run.artifacts:
         if artifact.role == ArtifactRole.SOURCE:
-            name = file_name(artifact.original_filename)
+            name = file_path(artifact.original_filename)
             # A converted file has the same name with another ending.
-            if found := names.get(name) or stems.get(PurePosixPath(name).stem):
-                return found
+            found = names.get(name) or stems.get(without(ENDINGS, name)) or {}
+            # Two files with this name in different folders are different samples. Nothing tells which one this is.
+            if len(found) == 1:
+                return next(iter(found.values()))
     return []
 
 
@@ -113,17 +127,23 @@ def file_in_use(dataset: Dataset) -> SdrfFile | None:
     return best if best and best.matched_runs else None
 
 
+def write_manifests(storage: LocalArtifactStorage, runs: Iterable[Run]) -> None:
+    materializer = LibraryMaterializer(storage)
+    projects = {}
+    for run in runs:
+        materializer.write_run_manifest(run)
+        projects[run.experiment.project_id] = run.experiment.project
+    for project in projects.values():
+        materializer.write_project_manifest(project)
+
+
 def update_datasets(session: Session, storage: LocalArtifactStorage, dataset_ids: set[str | None], runs: list[Run] | None = None) -> None:
     """Apply datasets, save, and update the library files of every run that changed."""
     changed = {run.id: run for run in runs or []}
     for dataset_id in sorted(filter(None, dataset_ids)):
         changed.update((run.id, run) for run in apply_dataset(session, dataset_id))
     session.commit()
-    materializer = LibraryMaterializer(storage)
-    for run in changed.values():
-        materializer.write_run_manifest(run)
-    for project in {run.experiment.project for run in changed.values()}:
-        materializer.write_project_manifest(project)
+    write_manifests(storage, changed.values())
 
 
 def read_file(filename: str, content: bytes) -> dict:
@@ -135,8 +155,8 @@ def read_file(filename: str, content: bytes) -> dict:
 
 
 def store_file(dataset: Dataset, values: dict, url: str | None) -> SdrfFile:
-    """Add an SDRF file, or replace the one with the same name and origin."""
-    file = next((item for item in dataset.sdrf_files if item.filename == values["filename"] and bool(item.url) == bool(url)), None)
+    """Add an SDRF file. One from PRIDE replaces the file with the same address, and your own the one with the same name."""
+    file = next((item for item in dataset.sdrf_files if item.url == url and (url or item.filename == values["filename"])), None)
     if file is None:
         file = SdrfFile()
         dataset.sdrf_files.append(file)
@@ -157,6 +177,17 @@ def download(http: httpx.Client, url: str) -> bytes:
     return bytes(content)
 
 
+def patiently[T](request: Callable[[], T]) -> T:
+    """Repeat a request, because PRIDE often drops a connection."""
+    for wait in (2, 5):
+        try:
+            return request()
+        except httpx.TransportError as failure:
+            logger.info("Asking PRIDE again after %r", failure)
+            time.sleep(wait)
+    return request()
+
+
 def fetch_from_pride(dataset_id: str) -> tuple[str, list[tuple[str, dict]], list[str]]:
     """Return the title, the SDRF files and the problems with single files."""
     for host in ("www.ebi.ac.uk", "ftp.pride.ebi.ac.uk"):
@@ -165,21 +196,23 @@ def fetch_from_pride(dataset_id: str) -> tuple[str, list[tuple[str, dict]], list
     with pride.client() as http:
         # The file server can take many seconds before it answers.
         http.timeout = httpx.Timeout(60)
-        project = pride.metadata(http, f"/projects/{dataset_id}")
-        locations = pride.metadata(http, f"/files/sdrf/{dataset_id}")
+        project = patiently(lambda: pride.metadata(http, f"/projects/{dataset_id}"))
+        locations = patiently(lambda: pride.metadata(http, f"/files/sdrf/{dataset_id}"))
         for location in locations if isinstance(locations, list) else []:
-            url = pride.download_url(str(location))
-            filename = unquote(urlsplit(url).path).rsplit("/", 1)[-1]
+            filename = unquote(urlsplit(str(location)).path).rsplit("/", 1)[-1]
             try:
-                files.append((url, read_file(filename, download(http, url))))
-            except HTTPException as error:
-                problems.append(str(error.detail))
+                url = pride.download_url(str(location))
+                files.append((url, read_file(filename, patiently(partial(download, http, url)))))
+            except HTTPException as failure:
+                problems.append(str(failure.detail))
+            except ValueError as failure:
+                problems.append(f"{filename}: {failure}")
     return str(project.get("title") or ""), files, problems
 
 
 def fetch_dataset(dataset_id: str, storage: LocalArtifactStorage) -> None:
     """Get what PRIDE has about a dataset. The database is free while the download runs."""
-    title, error = "", None
+    title, error, retry = "", None, False
     files: list[tuple[str, dict]] = []
     problems: list[str] = []
     try:
@@ -187,19 +220,21 @@ def fetch_dataset(dataset_id: str, storage: LocalArtifactStorage) -> None:
     except httpx.HTTPStatusError as failure:
         code = failure.response.status_code
         # PRIDE answers 403 to many requests in a short time.
-        error = "PRIDE does not have this dataset, or it is not public" if code == 404 else f"PRIDE is busy (error {code}). Trying again soon"
+        retry = code != 404
+        error = f"PRIDE is busy (error {code}). Trying again soon" if retry else "PRIDE does not have this dataset, or it is not public"
     except (httpx.HTTPError, OSError):
-        error = "PRIDE did not answer. Trying again soon"
+        error, retry = "PRIDE did not answer. Trying again soon", True
     except (ValueError, TypeError, AttributeError) as failure:
         logger.warning("Unexpected PRIDE answer for %s", dataset_id, exc_info=True)
         error = str(failure) or "Unexpected answer from PRIDE"
     with maintenance_lock(storage.root, exclusive=False, blocking=True), SessionLocal() as session:
+        lock_for_change(session)
         dataset = session.get(Dataset, dataset_id)
         if dataset is None:
             return
         dataset.checked_at = utcnow()
         dataset.error = error or "; ".join(problems) or None
-        dataset.retry = error is not None
+        dataset.retry = retry
         dataset.title = title or dataset.title
         for url, values in files:
             store_file(dataset, values, url)

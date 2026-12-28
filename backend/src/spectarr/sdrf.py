@@ -123,6 +123,7 @@ def template_versions() -> dict[str, str]:
 
 def build_table(runs: list[Run]) -> tuple[list[str], list[list[str]]]:
     entries: list[tuple[Run, dict[str, list[str]]]] = []
+    unnamed: set[str] = set()
     for run in sorted(runs, key=lambda item: (item.dataset or "~", item.name.casefold(), item.id)):
         files = source_files(run)
         for cells in run_rows(run):
@@ -130,11 +131,13 @@ def build_table(runs: list[Run]) -> tuple[list[str], list[list[str]]]:
             for column, default in ((SOURCE_COLUMN, run.name), (ASSAY_COLUMN, run.name), (TECHNOLOGY_COLUMN, "proteomic profiling by mass spectrometry")):
                 if not is_known(row.get(column, [])):
                     row[column] = [default]
+                    if column == SOURCE_COLUMN:
+                        unnamed.add(run.id)
             row[FILE_COLUMN] = files[:1]
             if files[1:]:
                 row[ASSOCIATED_COLUMN] = files[1:]
             entries.append((run, row))
-    separate_names(entries)
+    separate_names(entries, unnamed)
 
     # A declared template must hold for every row.
     declared = [template_names(run) for run in runs]
@@ -158,15 +161,21 @@ def build_table(runs: list[Run]) -> tuple[list[str], list[list[str]]]:
     return columns, rows
 
 
-def separate_names(entries: list[tuple[Run, dict[str, list[str]]]]) -> None:
-    """Keep the samples of different datasets apart, and each row unique."""
+def separate_names(entries: list[tuple[Run, dict[str, list[str]]]], unnamed: set[str]) -> None:
+    """Keep the samples of different datasets apart, and each row unique.
+
+    A run without a sample name is named after itself. Equal names of such runs say nothing about the sample.
+    """
     owners: dict[str, set[str | None]] = {}
     for run, row in entries:
-        owners.setdefault(row[SOURCE_COLUMN][0], set()).add(run.dataset)
+        owners.setdefault(row[SOURCE_COLUMN][0], set()).add(run.id if run.id in unnamed else run.dataset)
     for run, row in entries:
         name = row[SOURCE_COLUMN][0]
-        if len(owners[name]) > 1 and run.dataset:
-            row[SOURCE_COLUMN] = [f"{run.dataset} {name}"]
+        if len(owners[name]) > 1:
+            if run.id in unnamed:
+                row[SOURCE_COLUMN] = [f"{name} {run.id[:8]}"]
+            elif run.dataset:
+                row[SOURCE_COLUMN] = [f"{run.dataset} {name}"]
     assays: dict[str, set[str]] = {}
     for run, row in entries:
         assays.setdefault(row[ASSAY_COLUMN][0], set()).add(run.id)

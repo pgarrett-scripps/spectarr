@@ -10,9 +10,9 @@ Projects and experiments are only folders. Moving a run changes nothing about it
 
 ## Datasets
 
-Give a run a dataset ID, such as `PXD000001`, and Spectarr gets the title and the SDRF files from PRIDE. Runs are matched to rows by file name. The ending is ignored, so a converted file matches too. Runs that arrive later are described at once. Downloads from PRIDE get their dataset ID on their own.
+Give a run a dataset ID, such as `PXD000001`, and Spectarr gets the title and the SDRF files from PRIDE. Runs are matched to rows by file name. The ending is ignored, so a converted file matches too. When the SDRF file lists the same name in two folders, Spectarr cannot tell the samples apart and leaves such runs undescribed. Runs that arrive later are described at once. Downloads from PRIDE get their dataset ID on their own.
 
-When a dataset has several SDRF files, Spectarr uses the one that describes most of your runs. Choose another one, upload your own, or check PRIDE again under **Datasets**. If PRIDE does not answer, Spectarr tries again after ten minutes.
+When a dataset has several SDRF files, Spectarr uses the one that describes most of your runs. Choose another one, upload your own, or check PRIDE again under **Datasets**. If PRIDE does not answer, Spectarr tries again after ten minutes. `SPECTARR_REMOTE_IMPORTS_ENABLED=false` turns these lookups off too.
 
 Any other ID works too, for example for your own data. Upload its SDRF file under **Datasets**.
 

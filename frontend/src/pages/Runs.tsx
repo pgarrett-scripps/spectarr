@@ -135,11 +135,15 @@ function RunList({ projectId, inbox }: { projectId: string, inbox: boolean }) {
     return next
   })
   const select = (runs: Run[]) => setSelected(new Map(runs.map(run => [run.id, run])))
+  const currentFilter = useRef(filterKey)
+  currentFilter.current = filterKey
   const selectAll = async () => {
     setExporting(true)
     setExportError(null)
     try {
-      select(await api.runs(filters))
+      const found = await api.runs(filters)
+      // The list can show other runs by now.
+      if (currentFilter.current === filterKey) select(found)
     } catch (reason) {
       setExportError(reason instanceof Error ? reason.message : 'Could not select all runs')
     } finally {

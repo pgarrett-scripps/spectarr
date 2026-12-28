@@ -188,7 +188,9 @@ def run_rows(run: Run) -> list[dict[str, Cell]]:
     for published in published_rows(run) or [{}]:
         row = {column: Cell(values, "published") for column, values in published.items()}
         for column, value in measured.items():
-            if column not in row or not is_known(row[column].values):
+            # A published date that cannot be read is worth less than the one in the file.
+            readable = column in row and is_known(row[column].values) and (column != DATE_COLUMN or clock_time(row[column].values[0]))
+            if not readable:
                 row[column] = Cell([value], "file")
         rows.append(row | {column: Cell([value], "given") for column, value in (run.given or {}).items()})
     return rows

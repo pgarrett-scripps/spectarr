@@ -30,7 +30,7 @@ from .auth import (
     visibility,
 )
 from .config import get_settings
-from .database import get_session
+from .database import get_session, lock_for_change
 from .extraction_summary import summarize_payload
 from .library import LibraryMaterializer
 from .run_values import latest_method, measured_method, refresh_run
@@ -482,6 +482,7 @@ def list_audit_log(
 def create_extraction_result(
     artifact_id: str, payload: ExtractionResultCreate, session: SessionDep, storage: StorageDep
 ) -> ExtractionResult:
+    lock_for_change(session)
     artifact = fetch_or_404(session, Artifact, artifact_id)
     existing = session.scalar(
         select(ExtractionResult).where(
@@ -578,6 +579,7 @@ def put_acquisition(
     artifact_id: str, payload: AcquisitionWrite, session: SessionDep, storage: StorageDep, _worker_auth: WorkerAuthDep
 ) -> dict:
     """Store what the original file says about its acquisition."""
+    lock_for_change(session)
     artifact = fetch_or_404(session, Artifact, artifact_id)
     artifact.metadata_json = {
         **artifact.metadata_json,

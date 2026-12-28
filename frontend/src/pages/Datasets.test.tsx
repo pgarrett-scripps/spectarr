@@ -11,10 +11,10 @@ vi.mock('../auth/AuthContext', () => ({ useAuth: () => auth }))
 
 const dataset: Dataset = {
   id: 'PXD000001', title: 'Public study', url: 'https://www.ebi.ac.uk/pride/archive/projects/PXD000001', runs: 4, described_runs: 3,
-  sdrf_choice: 'auto', sdrf_file_id: 'f1', on_pride: true, checked_at: '2026-12-27T00:00:00', error: null,
+  sdrf_choice: 'auto', sdrf_file_id: 'f1', can_look_up: true, checked_at: '2026-12-27T00:00:00', error: null,
   sdrf_files: [{ id: 'f1', filename: 'a.sdrf.tsv', uploaded: false, matched_runs: 3 }, { id: 'f2', filename: 'b.sdrf.tsv', uploaded: false, matched_runs: 1 }]
 }
-const own: Dataset = { ...dataset, id: 'own', title: null, url: null, on_pride: false, sdrf_files: [], sdrf_file_id: null, described_runs: 0, checked_at: null }
+const own: Dataset = { ...dataset, id: 'own', title: null, url: null, can_look_up: false, sdrf_files: [], sdrf_file_id: null, described_runs: 0, checked_at: null }
 
 afterEach(() => {
   cleanup()

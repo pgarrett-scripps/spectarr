@@ -358,7 +358,7 @@ export interface Dataset {
   sdrf_choice: string
   sdrf_file_id: string | null
   sdrf_files: { id: string, filename: string, uploaded: boolean, matched_runs: number }[]
-  on_pride: boolean
+  can_look_up: boolean
   checked_at: string | null
   error: string | null
 }

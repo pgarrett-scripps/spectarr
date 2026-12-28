@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import csv
 import io
 from datetime import timedelta
@@ -129,6 +130,75 @@ async def test_the_file_that_describes_most_runs_is_used_until_you_choose(client
     assert [item["id"] for item in (await client.get("/api/v1/datasets")).json()] == ["PXD000001"]
 
 
+@pytest.mark.parametrize(("listed", "stored", "matches"), [
+    ("x.d.tar.gz", "x.d", True), ("x.d.7z", "x.d", True), ("X.D.RAR", "x.d", True), ("x.wiff.scan", "x.mzML", True), ("x.raw", "x.raw.mzML", True),
+    ("plasma_0.5ug_a", "plasma_0.5ug_a.raw", True), ("plasma_0.5ug_a", "plasma_0.raw", False), ("plasma_0.5ug", "plasma_0.1ug.raw", False),
+])
+async def test_file_names_match_whatever_their_ending_is(client: AsyncClient, hierarchy: dict[str, str], listed: str, stored: str, matches: bool) -> None:
+    await add_run(client, hierarchy["experiment_id"], stored)
+    view = await add_table(client, table({**COMPLETE, FILE: listed}))
+    assert view["described_runs"] == int(matches)
+
+
+async def test_equal_file_names_of_different_samples_are_not_mixed(client: AsyncClient, hierarchy: dict[str, str]) -> None:
+    run_id = await add_run(client, hierarchy["experiment_id"], "01.raw")
+    view = await add_table(client, table({**COMPLETE, FILE: "plate1/01.raw", TISSUE: "liver"}, {**COMPLETE, FILE: "plate2/01.raw", TISSUE: "brain"}))
+    assert (view["described_runs"], await about(client, run_id)) == (0, {})
+
+
+async def test_runs_with_equal_names_are_not_one_sample(client: AsyncClient, hierarchy: dict[str, str]) -> None:
+    other = (await client.post("/api/v1/experiments", json={"project_id": hierarchy["project_id"], "name": "Other"})).json()["id"]
+    runs = [await add_run(client, folder, "01.raw", "", organism=organism) for folder, organism in ((hierarchy["experiment_id"], "homo sapiens"), (other, "mus musculus"))]
+    _, rows = await export(client, *runs)
+    assert len({row["source name"] for row in rows}) == 2
+
+
+async def test_a_new_file_updates_the_manifests_of_other_runs(client: AsyncClient, hierarchy: dict[str, str]) -> None:
+    first = await add_run(client, hierarchy["experiment_id"], "a.raw")
+    await add_table(client, table({**COMPLETE, TISSUE: "early"}), filename="z.tsv")
+    await add_table(client, table({**COMPLETE, TISSUE: "late"}, {**COMPLETE, TISSUE: "late", FILE: "b.raw"}), filename="b.tsv")
+    await client.patch("/api/v1/datasets/PXD000001", json={"sdrf": "auto"})
+    assert (await about(client, first))["tissue"] == "early"
+    await add_run(client, hierarchy["experiment_id"], "b.raw")
+    assert (await about(client, first))["tissue"] == "late"
+    manifests = [path.read_text() for path in storage().library.rglob("*.json") if first in path.read_text()]
+    assert manifests
+    assert not any("early" in text for text in manifests)
+
+
+async def test_changes_at_the_same_time_keep_each_other(client: AsyncClient, hierarchy: dict[str, str]) -> None:
+    runs = [await add_run(client, hierarchy["experiment_id"], f"{index}.raw") for index in range(20)]
+    for _ in range(5):
+        answers = await asyncio.gather(*(
+            client.patch("/api/v1/runs/values", json={"run_ids": runs, "values": {name: "set"}}) for name in ("tissue", "donor", "disease")
+        ))
+        assert [answer.status_code for answer in answers] == [200] * 3
+        for run in runs:
+            assert (await about(client, run)).keys() == {"tissue", "donor", "disease"}
+        await client.patch("/api/v1/runs/values", json={"run_ids": runs, "values": {"tissue": "", "donor": "", "disease": ""}})
+
+
+def test_one_bad_file_does_not_discard_the_others(monkeypatch) -> None:
+    base = "ftp://ftp.pride.ebi.ac.uk/pride/data/archive/2026/01/PXD000001"
+    listed = [f"{base}/a/samples.tsv", f"{base}/b/samples.tsv", "ftp://elsewhere.org/c.tsv", f"{base}/large.tsv"]
+    monkeypatch.setattr(datasets.pride, "check_public_host", lambda host: None)
+    monkeypatch.setattr(datasets.pride, "metadata", lambda http, path: listed if "sdrf" in path else {"title": "Study"})
+
+    def content(http: httpx.Client, url: str) -> bytes:
+        if "large" in url:
+            raise ValueError("The SDRF file is larger than 20 MB")
+        return table(COMPLETE)
+
+    monkeypatch.setattr(datasets, "download", content)
+    title, files, problems = datasets.fetch_from_pride("PXD000001")
+    assert (title, [url.split("/")[-2] for url, _ in files]) == ("Study", ["a", "b"])
+    assert [problem.split(":")[0] for problem in problems] == ["c.tsv", "large.tsv"]
+    dataset = Dataset(id="PXD000001")
+    for url, values in [*files, *files]:
+        datasets.store_file(dataset, values, url)
+    assert len(dataset.sdrf_files) == 2
+
+
 @pytest.mark.parametrize("content", [b"", b"source name\n", b"source name\tassay name\nS1\tr1\n", b"\xff\xfe\x00", b"a\tcomment[data file]\nx\ty\tz\n"])
 async def test_wrong_tables_are_refused(client: AsyncClient, hierarchy: dict[str, str], content: bytes) -> None:
     await add_run(client, hierarchy["experiment_id"], "a.raw")
@@ -154,6 +224,22 @@ async def test_export_says_what_is_missing(client: AsyncClient, hierarchy: dict[
     # Each problem is listed once.
     assert [item for item in result["messages"] if item["severity"] == "error"] == []
     assert (rows[1]["source name"], rows[1][ORGANISM], rows[1][FILE]) == ("c", "Homo sapiens", "c.raw")
+
+
+def test_dropped_connections_are_tried_again(monkeypatch) -> None:
+    monkeypatch.setattr(datasets.time, "sleep", lambda seconds: None)
+    answers = [httpx.ReadTimeout("slow"), httpx.ConnectError("dropped"), "content"]
+
+    def request() -> str:
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    assert datasets.patiently(request) == "content"
+    answers = [httpx.ReadTimeout("slow")] * 3
+    with pytest.raises(httpx.ReadTimeout):
+        datasets.patiently(request)
 
 
 def storage() -> LocalArtifactStorage:

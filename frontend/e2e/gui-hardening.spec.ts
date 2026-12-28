@@ -301,7 +301,7 @@ test('move runs, CSV export, storage totals, and experiment deletion', async ({ 
   expect(created.ok()).toBeTruthy()
   await page.goto(`/projects/${projectId}/runs`)
   const csv = page.waitForEvent('download')
-  await page.getByRole('button', { name: 'Export CSV' }).click()
+  await page.getByRole('button', { name: 'CSV', exact: true }).click()
   expect(await (await csv).suggestedFilename()).toBe('spectarr-runs.csv')
   await page.getByRole('checkbox', { name: 'Select gui', exact: true }).check()
   await page.getByRole('button', { name: 'Move', exact: true }).click()

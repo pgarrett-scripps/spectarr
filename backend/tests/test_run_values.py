@@ -98,6 +98,18 @@ async def test_your_values_win_and_the_file_keeps_its_own(client: AsyncClient, h
     assert (run["instrument"], run["acquiredAt"], run["about"]["tissue"]) == ("Orbitrap Astral", "2026-05-04T23:10:00", "liver lobe")
 
 
+async def test_an_unreadable_published_date_does_not_hide_the_one_in_the_file(client: AsyncClient, hierarchy: dict[str, str]) -> None:
+    run_id = hierarchy["run_id"]
+    artifact_id = await add_source(client, run_id, "a.raw")
+    await client.put(f"/api/v1/artifacts/{artifact_id}/acquisition", json={"acquired_at": "2020-05-04T10:00:00"})
+    await set_values(client, [run_id], dataset="own")
+    content = b"source name\tcomment[acquisition date]\tcomment[data file]\nS1\t04/05/2020\ta.raw\n"
+    assert (await client.post("/api/v1/datasets/own/sdrf", files={"file": ("x.tsv", content)})).status_code == 200
+    run = await get_run(client, run_id)
+    assert (run["about"]["sample"], run["acquiredAt"]) == ("S1", "2020-05-04T10:00:00")
+    assert run["values"]["comment[acquisition date]"]["source"] == "file"
+
+
 async def test_search_and_filters(client: AsyncClient, hierarchy: dict[str, str]) -> None:
     second = (await client.post("/api/v1/runs", json={
         "experiment_id": hierarchy["experiment_id"], "name": "m-02", "source_class": "vendor", "dataset": "jpst001069",

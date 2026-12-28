@@ -27,7 +27,7 @@ from .config import Settings, get_settings
 from .database import get_session
 from .library import LibraryMaterializer
 from .run_values import COLUMN_NAMES, clean_values, method_code, run_details
-from .datasets import DATASET_ID, apply_dataset, clean_id, set_dataset
+from .datasets import DATASET_ID, apply_dataset, clean_id, set_dataset, write_manifests
 from .run_summary import run_metadata, select_run_extraction, summary_basis
 from .models import (
     Artifact,
@@ -1913,16 +1913,19 @@ def create_artifact_record(
     )
     if artifact_id and (existing := session.get(Artifact, artifact_id)):
         return recover_import_artifact(session, storage, existing, artifact)
+    changed: list[Run] = []
     try:
         session.add(artifact)
         session.flush()
         if role == ArtifactRole.SOURCE and artifact.run.dataset:
             # The file name tells which published rows describe the run.
-            apply_dataset(session, artifact.run.dataset)
+            changed = [run for run in apply_dataset(session, artifact.run.dataset) if run.id != run_id]
         materializer = LibraryMaterializer(storage)
         materializer.materialize_artifact(artifact)
         materializer.write_catalog(session)
         session.commit()
+        # The new file can make another SDRF file the best match for the whole dataset.
+        write_manifests(storage, changed)
         session.refresh(artifact)
     except IntegrityError as error:
         session.rollback()

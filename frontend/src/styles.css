@@ -1784,3 +1784,14 @@ td .status-processing, td .status-running { padding-left: 0 }
 .datasets-table label.icon-button { display: inline-flex }
 .datasets-table label.icon-button { cursor: pointer }
 .datasets-table .row-link + a { color: var(--muted) }
+.run-value { position: relative }
+.run-value-clear { position: absolute }
+.run-value-clear { top: 0 }
+.run-value-clear { right: 0 }
+.run-value-clear { padding: 0 }
+.run-value-clear { border: 0 }
+.run-value-clear { color: var(--primary) }
+.run-value-clear { background: none }
+.run-value-clear { font: inherit }
+.run-value-clear { font-size: 12px }
+.run-value-clear { cursor: pointer }
