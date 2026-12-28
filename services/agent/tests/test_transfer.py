@@ -58,8 +58,8 @@ class FindTests(unittest.TestCase):
             "dataset": "PXD000001", "about": {"organism": "Homo sapiens", "tissue": "plasma", "instrument": "timsTOF Pro"},
             "instrument": "timsTOF Pro", "acquisitionMethod": "DIA", "acquiredAt": "2026-02-01T08:00:00",
             "artifacts": [
-                {"role": "source", "original_filename": "plasma-01.d", "byte_size": 7},
-                {"role": "derived", "original_filename": "plasma-01.mzML", "byte_size": 9},
+                {"role": "source", "name": "plasma-01.d", "sizeBytes": 7},
+                {"role": "derived", "name": "plasma-01.mzML", "sizeBytes": 9},
             ],
         }
         client = FakeClient(found={"runs": [run]})

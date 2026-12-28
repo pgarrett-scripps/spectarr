@@ -365,8 +365,8 @@ def find(client: Client, arguments: argparse.Namespace) -> int:
             "instrument": run["instrument"],
             "method": run["acquisitionMethod"],
             "acquired_at": run["acquiredAt"],
-            "bytes": sum(item["byte_size"] for item in files),
-            "files": [item["original_filename"] for item in files],
+            "bytes": sum(item["sizeBytes"] for item in files),
+            "files": [item["name"] for item in files],
         }
         date = (result["acquired_at"] or "no date")[:10]
         known = ", ".join(result[key] for key in ("organism", "tissue", "disease") if key in result)

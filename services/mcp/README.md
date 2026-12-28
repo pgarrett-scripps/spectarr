@@ -4,7 +4,7 @@ This package exposes Spectarr library resources and tools over MCP standard inpu
 
 Read operations are available by default. They cover runs, artifacts, latest metadata extractions, QC summaries, instrument agent status, automation rules, named processing profiles, processing batches, audit status, and event outbox status.
 
-For file discovery, use `list_projects`, `list_experiments`, and scoped `search_runs`, then `list_run_artifacts` and `resolve_artifact`. Search includes original filenames, managed paths, instruments, acquisition methods, SDRF values, stable IDs, and full SHA-256 digests. Results contain `items`, `total`, and `next_offset`. Continue until `next_offset` is null when enumerating a library. Resolved paths explicitly belong to the API server and may be inside a container. See the [file-discovery contract](../../docs/agent-file-discovery.md).
+For file discovery, use `list_projects`, `list_experiments`, and scoped `search_runs`, then `list_run_artifacts` and `resolve_artifact`. Search includes original filenames, managed paths, instruments, acquisition methods, known values such as organism and tissue, stable IDs, and full SHA-256 digests. Results contain `items`, `total`, and `next_offset`. Continue until `next_offset` is null when enumerating a library. Resolved paths explicitly belong to the API server and may be inside a container. See the [file-discovery contract](../../docs/agent-file-discovery.md).
 
 Read mode advertises only read tools. Availability checks do not reverify file checksums. Directory bundles require filesystem access rather than the single-file download endpoint.
 
@@ -35,7 +35,7 @@ For the container endpoint at `http://localhost:8001/mcp`, set `SPECTARR_MCP_TRA
 
 The server has no direct database or filesystem access. This keeps it compatible with future Spectarr API versions and separate search applications.
 
-SDRF resources expose each project document and repository submission readiness. Read tools return the exact ordered table and mapping state. Write mode adds confirmed tools for regenerating SDRF from current project data and validating it with optional ontology checks.
+`list_datasets` and `get_sdrf` read the datasets and write any selection of runs as SDRF. In write mode, `set_run_values` stores what an agent learned about runs, such as tissue or condition, so that others can find them.
 
 Audit status and some agent administration views require an API token with admin scope. Other read and write operations remain subject to the backend scopes associated with `SPECTARR_API_KEY`.
 

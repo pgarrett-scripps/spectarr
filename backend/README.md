@@ -61,6 +61,5 @@ Path imports are disabled unless `SPECTARR_IMPORT_ROOTS` contains one or more al
 
 Processing profiles are named and revisioned conversion configurations. Fresh instances receive Standard mzML and Standard MGF. A profile may use typed conversion parameters or one of MSCLI's packaged named configs. Project, experiment, and selected-run batches expand into one durable job per source and profile. Every job snapshots the exact profile revision before it enters the worker queue.
 
-Projects also own revisioned SDRF v1.1.0 metadata. The API can generate a document from runs, import and export exact TSV, preserve duplicate legal headers, synchronize multiplexed sample mappings, validate against official templates and ontologies, and build a repository package with data files and checksums. The production image installs `sdrf-pipelines[ontology]`. Structural validation remains available if a development environment omits that optional dependency.
+Each run keeps what people set, the rows of its dataset's SDRF file, and what its original file says. See [Describe runs](../docs/describing-runs.md) for the endpoints. `sdrf-pipelines[ontology]` checks exported tables.
 
-Key routes are `GET` and `PUT /api/v1/projects/{project_id}/sdrf`, `POST /sdrf/import`, `POST /sdrf/generate`, `POST /sdrf/validate`, `GET /sdrf/export`, `GET /submission/preview`, and `GET /submission/export`.

@@ -163,6 +163,8 @@ def fetch_from_pride(dataset_id: str) -> tuple[str, list[tuple[str, dict]], list
         pride.check_public_host(host)
     files, problems = [], []
     with pride.client() as http:
+        # The file server can take many seconds before it answers.
+        http.timeout = httpx.Timeout(60)
         project = pride.metadata(http, f"/projects/{dataset_id}")
         locations = pride.metadata(http, f"/files/sdrf/{dataset_id}")
         for location in locations if isinstance(locations, list) else []:
@@ -185,9 +187,9 @@ def fetch_dataset(dataset_id: str, storage: LocalArtifactStorage) -> None:
     except httpx.HTTPStatusError as failure:
         code = failure.response.status_code
         # PRIDE answers 403 to many requests in a short time.
-        error = "PRIDE does not have this dataset, or it is not public" if code == 404 else f"PRIDE is busy (error {code})"
+        error = "PRIDE does not have this dataset, or it is not public" if code == 404 else f"PRIDE is busy (error {code}). Trying again soon"
     except (httpx.HTTPError, OSError):
-        error = "Could not reach PRIDE"
+        error = "PRIDE did not answer. Trying again soon"
     except (ValueError, TypeError, AttributeError) as failure:
         logger.warning("Unexpected PRIDE answer for %s", dataset_id, exc_info=True)
         error = str(failure) or "Unexpected answer from PRIDE"

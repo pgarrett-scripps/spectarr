@@ -54,7 +54,7 @@ test('imports PRIDE acquisitions with SDRF and optional full processing', async 
   await page.goto('/runs/import?source=online')
   await page.getByLabel('PRIDE accession or project URL').fill('PXD000561')
   await page.getByRole('button', { name: 'Find', exact: true }).click()
-  await expect(page.getByRole('checkbox', { name: /^Use sample names from / })).toBeChecked({ timeout: 90_000 })
+  await expect(page.getByLabel('Search files')).toBeVisible({ timeout: 90_000 })
   await page.getByLabel('Project', { exact: true }).fill(`PRIDE SDRF ${suffix}`)
   await page.getByLabel('Experiment', { exact: true }).fill('Parallel downloads')
   for (const [index, filename] of files.entries()) {
@@ -69,18 +69,14 @@ test('imports PRIDE acquisitions with SDRF and optional full processing', async 
   for (const index of files.keys()) {
     const link = page.getByRole('link', { name: `Open sdrf-${suffix}-${index}`, exact: true })
     await expect(link).toBeVisible({ timeout: 240_000 })
-    await expect(page.getByRole('row').filter({ has: link }).getByText('1 sample row added', { exact: true })).toBeVisible()
   }
   await page.screenshot({ path: testInfo.outputPath('parallel-sdrf-import.png'), fullPage: true })
   const link = await page.getByRole('link', { name: `Open sdrf-${suffix}-0`, exact: true }).getAttribute('href')
   const projectId = link!.split('/')[2]
-  const response = await page.request.get(`/api/v1/projects/${projectId}/sdrf`)
-  expect(response.ok()).toBeTruthy()
-  const document = await response.json() as { columns: string[], rows: { values: string[], run_id: string, sample_id: string }[] }
-  expect(document.rows).toHaveLength(files.length)
-  expect(document.rows.every(row => row.run_id && row.sample_id)).toBeTruthy()
-  const fileColumn = document.columns.indexOf('comment[data file]')
-  expect(document.rows.map(row => row.values[fileColumn]).sort()).toEqual([...files].sort())
+  await expect.poll(async () => {
+    const page_ = await (await page.request.get(`/api/v1/runs?page=true&project_id=${projectId}`)).json() as { items: { dataset: string, about: Record<string, string> }[] }
+    return page_.items.filter(run => run.dataset === 'PXD000561' && run.about.organism && run.about.tissue).length
+  }, { timeout: 180_000, intervals: [2000] }).toBe(files.length)
   if (fullPipeline) {
     const imports = await (await page.request.get(`/api/v1/remote-imports?project_id=${projectId}`)).json() as { artifact_id: string, filename: string }[]
     for (const imported of imports) {

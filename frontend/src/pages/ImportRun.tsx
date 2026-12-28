@@ -25,7 +25,6 @@ type ImportItem = {
   file?: File
   sourcePath?: string
   runName: string
-  sampleName: string
   status: 'queued' | 'importing' | 'complete' | 'failed'
   progress?: ImportProgress
   error?: string
@@ -50,7 +49,7 @@ export function ImportRun() {
   const [experimentName, setExperimentName] = useState('')
   const [sourcePaths, setSourcePaths] = useState('')
   const [items, setItems] = useState<ImportItem[]>([])
-  const [sharedSample, setSharedSample] = useState('')
+  const [dataset, setDataset] = useState('')
   const [namePattern, setNamePattern] = useState('')
   const [renaming, setRenaming] = useState(false)
   const [renameError, setRenameError] = useState<string | null>(null)
@@ -114,7 +113,7 @@ export function ImportRun() {
           : item.sourcePath === source.sourcePath)) continue
         const sourceName = source.file?.name ?? source.sourcePath ?? ''
         const name = sourceBase(sourceName)
-        next.push({ ...source, id: importKey(), sourceName, runName: name, sampleName: name, status: 'queued' })
+        next.push({ ...source, id: importKey(), sourceName, runName: name, status: 'queued' })
       }
       return next
     })
@@ -145,19 +144,17 @@ export function ImportRun() {
     }
     setItems(current => current.map((item, index) => ({
       ...item,
-      runName: namePattern.trim() ? namePattern.replaceAll('{name}', sourceBase(item.sourceName)).replaceAll('{index}', String(index + 1)) : item.runName,
-      sampleName: sharedSample.trim() || item.sampleName
+      runName: namePattern.replaceAll('{name}', sourceBase(item.sourceName)).replaceAll('{index}', String(index + 1))
     })))
     setRenameError(null)
     setRenaming(false)
     setNamePattern('')
-    setSharedSample('')
   }
 
   const runQueue = async (candidates: ImportItem[]) => {
     if (busy.current || !candidates.length) return
-    if (!projectName.trim() || !experimentName.trim() || candidates.some(item => !item.runName.trim() || !item.sampleName.trim() || item.runName.length > 255 || item.sampleName.length > 255)) {
-      setError('Enter a project, experiment, and a run and sample name of up to 255 characters for every item.')
+    if (!projectName.trim() || !experimentName.trim() || candidates.some(item => !item.runName.trim() || item.runName.length > 255)) {
+      setError('Enter a project, an experiment, and a run name of up to 255 characters for every item.')
       return
     }
     busy.current = true
@@ -172,7 +169,7 @@ export function ImportRun() {
         try {
           const result = await api.importRun({
             projectName, experimentName, destination: destination.current,
-            sampleName: item.sampleName, runName: item.runName,
+            dataset, runName: item.runName,
             file: item.file, sourcePath: item.sourcePath, idempotencyKey: item.id,
             onProgress: progress => update(item.id, { progress })
           })
@@ -205,7 +202,7 @@ export function ImportRun() {
   const renameOnEnter = (event: KeyboardEvent) => {
     if (event.key !== 'Enter') return
     event.preventDefault()
-    if (namePattern.trim() || sharedSample.trim()) applyNames()
+    if (namePattern.trim()) applyNames()
   }
 
   return <>
@@ -251,6 +248,7 @@ export function ImportRun() {
           <div className="form-grid import-destination">
             <label><span>Project</span><input name="projectName" required maxLength={255} readOnly={Boolean(project.data) || started} value={projectName} onChange={event => setProjectName(event.target.value)} /></label>
             <label><span>Experiment</span><input name="experimentName" required maxLength={255} readOnly={started} list={projectId ? 'project-experiments' : undefined} value={experimentName} onChange={event => setExperimentName(event.target.value)} />{projectId && <datalist id="project-experiments">{experiments.data.map(experiment => <option value={experiment.name} key={experiment.id} />)}</datalist>}</label>
+            <label><span>Dataset, if published</span><input name="dataset" maxLength={100} readOnly={started} value={dataset} onChange={event => setDataset(event.target.value)} placeholder="PXD000001" /></label>
           </div>
           {items.length > 0 && <div className="import-files">
             <div className="list-toolbar">
@@ -261,17 +259,15 @@ export function ImportRun() {
               }} aria-expanded={renaming}>Rename all</button></div>}
             </div>
             {!started && renaming && <div className="import-rename">
-              <label><span>Run names</span><input name="namePattern" autoFocus value={namePattern} maxLength={255} onChange={event => setNamePattern(event.target.value)} onKeyDown={renameOnEnter} placeholder="Keep current names" /><small>{'{name}'} is the filename, {'{index}'} its number</small></label>
-              <label><span>Sample for every run</span><input name="sharedSample" value={sharedSample} maxLength={255} onChange={event => setSharedSample(event.target.value)} onKeyDown={renameOnEnter} placeholder="Keep current samples" /></label>
-              <button type="button" className="button button-secondary" onClick={applyNames} disabled={!namePattern.trim() && !sharedSample.trim()}>Apply</button>
+              <label><span>Run names</span><input name="namePattern" autoFocus value={namePattern} maxLength={255} onChange={event => setNamePattern(event.target.value)} onKeyDown={renameOnEnter} placeholder="{name}" /><small>{'{name}'} is the filename, {'{index}'} its number</small></label>
+              <button type="button" className="button button-secondary" onClick={applyNames} disabled={!namePattern.trim()}>Apply</button>
               {renameError && <p className="field-error" role="alert">{renameError}</p>}
             </div>}
             <div className="table-scroll"><table className="import-table">
-              <thead><tr><th>File</th><th>Run name</th><th>Sample</th>{started && <th>Status</th>}<th><span className="sr-only">Actions</span></th></tr></thead>
+              <thead><tr><th>File</th><th>Run name</th>{started && <th>Status</th>}<th><span className="sr-only">Actions</span></th></tr></thead>
               <tbody>{items.map((item, index) => <tr key={item.id}>
                 <td><strong title={item.sourceName}>{item.sourceName}</strong>{item.file && <small>{formatBytes(item.file.size)}</small>}</td>
                 <td><input name={`run-${item.id}`} aria-label={`Run name ${index + 1}`} required maxLength={255} readOnly={started} value={item.runName} onChange={event => update(item.id, { runName: event.target.value })} /></td>
-                <td><input name={`sample-${item.id}`} aria-label={`Sample ${index + 1}`} required maxLength={255} readOnly={started} value={item.sampleName} onChange={event => update(item.id, { sampleName: event.target.value })} /></td>
                 {started && <td className="import-status">
                   {item.status === 'queued' && <span className="muted-cell">Waiting</span>}
                   {item.status === 'complete' && <span className="batch-import-complete">Imported</span>}

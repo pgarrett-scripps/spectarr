@@ -13,7 +13,7 @@ Every release tag must satisfy these gates. Component CI and Linux integration m
 5. Prepare the release bundle and checksums, then pull the candidate image by its exact digest into a clean temporary installation.
 6. Start the single Spectarr container and verify every supervised process.
 7. Bootstrap an administrator through the dashboard HTTP boundary.
-8. Create a project, experiment, sample, and run.
+8. Create a project, experiment, and run.
 9. Upload the bundled MGF fixture and verify its recorded checksum.
 10. Download the artifact through the authenticated API and verify the checksum again.
 11. Wait for automatic metadata extraction and read a spectrum through the private reader.

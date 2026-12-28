@@ -29,7 +29,6 @@ test('creates a project and reaches indexed spectra through the live workflow', 
   await expect(page.getByLabel('Project')).toHaveAttribute('readonly', '')
   await page.getByLabel('Experiment').fill('Release workflow')
   await page.getByLabel('Source files').setInputFiles(fixture)
-  await page.getByLabel('Sample 1', { exact: true }).fill('Bundled MGF fixture')
   await page.getByLabel('Run name 1', { exact: true }).fill(runName)
   await page.getByRole('button', { name: 'Import 1 run' }).click()
   await expect(page.getByText('1 of 1 imported')).toBeVisible()

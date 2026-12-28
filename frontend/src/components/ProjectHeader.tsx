@@ -4,14 +4,14 @@ import { Link } from 'react-router-dom'
 import { projectRunsPath } from '../navigation'
 import { PageHeader } from './Page'
 
-export type ProjectSection = 'runs' | 'metadata' | 'external'
+export type ProjectSection = 'runs' | 'details' | 'external'
 
 export function ProjectHeader({ projectId, name, active, actions }: { projectId: string, name?: string, active: ProjectSection, actions?: ReactNode }) {
   const base = `/projects/${encodeURIComponent(projectId)}`
   const title = name || 'Project'
   const tabs: Array<{ id: ProjectSection, label: string, to: string }> = [
     { id: 'runs', label: 'Runs', to: projectRunsPath(projectId) },
-    { id: 'metadata', label: 'Metadata', to: `${base}/metadata` },
+    { id: 'details', label: 'Details', to: `${base}/details` },
     { id: 'external', label: 'External files', to: `${base}/external` }
   ]
   return <>

@@ -10,9 +10,9 @@ const auth = vi.hoisted(() => ({ user: { role: 'admin' } }))
 vi.mock('../auth/AuthContext', () => ({ useAuth: () => auth }))
 
 const projects: Project[] = [
-  { id: 'plasma', name: 'Plasma proteomics', description: 'Longitudinal treatment cohort', runCount: 8, sizeBytes: 2048, updatedAt: '2026-09-22T12:00:00Z', metadata: {} },
-  { id: 'yeast', name: 'Yeast reference', description: 'Instrument performance', runCount: 3, sizeBytes: 1024, updatedAt: '2026-09-24T12:00:00Z', metadata: {} },
-  { id: 'inbox', name: 'Instrument Inbox', systemKey: 'inbox', runCount: 5, sizeBytes: 0, updatedAt: '2026-09-24T12:00:00Z', metadata: {} }
+  { id: 'plasma', name: 'Plasma proteomics', description: 'Longitudinal treatment cohort', runCount: 8, sizeBytes: 2048, updatedAt: '2026-09-22T12:00:00Z' },
+  { id: 'yeast', name: 'Yeast reference', description: 'Instrument performance', runCount: 3, sizeBytes: 1024, updatedAt: '2026-09-24T12:00:00Z' },
+  { id: 'inbox', name: 'Instrument Inbox', systemKey: 'inbox', runCount: 5, sizeBytes: 0, updatedAt: '2026-09-24T12:00:00Z' }
 ]
 
 beforeEach(() => {

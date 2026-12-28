@@ -1,5 +1,4 @@
 import { expect, test, type Page } from '@playwright/test'
-import { execFileSync } from 'node:child_process'
 
 const content = Buffer.from('BEGIN IONS\nTITLE=extended\nPEPMASS=445.34\nCHARGE=2+\n100 20\n200 30\nEND IONS\n')
 test.beforeEach(async ({ page }) => {
@@ -22,8 +21,7 @@ async function fixture(page: Page) {
   }
   const project = await create('projects', { name: `Extended GUI ${crypto.randomUUID().slice(0, 8)}` })
   const experiment = await create('experiments', { project_id: project.id, name: 'Extended experiment' })
-  const sample = await create('samples', { experiment_id: experiment.id, name: 'Extended sample' })
-  const run = await create('runs', { experiment_id: experiment.id, sample_id: sample.id, name: `extended-run-${project.id.slice(0, 8)}` })
+  const run = await create('runs', { experiment_id: experiment.id, name: `extended-run-${project.id.slice(0, 8)}` })
   const response = await page.request.post(`/api/v1/runs/${run.id}/artifacts/upload`, { headers: auth, multipart: { role: 'source', file: { name: 'extended.mgf', mimeType: 'application/octet-stream', buffer: content } } })
   expect(response.ok(), await response.text()).toBeTruthy()
   return { project, experiment, run, source: await response.json(), auth }
@@ -60,29 +58,6 @@ test('webhook creation, copying, failed updates, retry, toggle, and deletion', a
     await page.unroute(`**/api/v1/webhooks/${hook.id}`)
     await page.request.delete(`/api/v1/webhooks/${hook.id}`, { headers: await headers(page) })
   }
-})
-
-test('downloads a validated repository package and verifies its source and checksums', async ({ page }, testInfo) => {
-  const { project } = await fixture(page)
-  await page.goto(`/projects/${project.id}/metadata`)
-  await page.getByRole('button', { name: 'Generate from runs' }).click()
-  await expect(page.getByLabel('Row 1, source name, column 1', { exact: true })).toBeVisible()
-  for (const [name, value] of [
-    ['Row 1, characteristics[organism], column 2', 'homo sapiens'],
-    ['Row 1, comment[proteomics data acquisition method], column 8', 'NT=Data-Dependent Acquisition;AC=NCIT:C161785'],
-    ['Row 1, comment[instrument], column 10', 'NT=Q Exactive;AC=MS:1001911'],
-    ['Row 1, comment[cleavage agent details], column 11', 'NT=Trypsin;AC=MS:1001251']
-  ]) await page.getByLabel(name, { exact: true }).fill(value)
-  await page.getByRole('button', { name: 'Validate', exact: true }).click()
-  await expect(page.getByRole('status').filter({ hasText: 'SDRF validation passed' })).toBeVisible({ timeout: 30_000 })
-  const download = page.waitForEvent('download')
-  await page.getByRole('button', { name: 'Download package' }).click()
-  const path = testInfo.outputPath('submission.zip')
-  await (await download).saveAs(path)
-  const output = execFileSync('python3', ['-c', 'import hashlib,sys,zipfile\nwith zipfile.ZipFile(sys.argv[1]) as z:\n names=z.namelist()\n assert "spectarr-submission.json" in names\n assert any(n.endswith(".sdrf.tsv") for n in names)\n checks=z.read("checksums.sha256").decode().splitlines()\n for line in checks:\n  digest,name=line.split(None,1)\n  assert hashlib.sha256(z.read(name.lstrip(" *"))).hexdigest()==digest\n sources=[z.read(n) for n in names if n.startswith("files/") and not n.endswith("/")]\n assert any(b"TITLE=extended" in data for data in sources)\n print("verified")', path], { encoding: 'utf8' })
-  expect(output.trim()).toBe('verified')
-  await page.getByLabel('Row 1, source name, column 1', { exact: true }).fill('Changed after validation')
-  await expect(page.getByRole('button', { name: 'Download package' })).toBeDisabled()
 })
 
 test('reclaims a derived file while preserving its source', async ({ page }) => {

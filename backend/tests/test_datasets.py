@@ -176,7 +176,7 @@ async def test_waiting_datasets_are_fetched_once(client: AsyncClient, hierarchy:
     assert datasets.fetch_waiting(storage())
     assert not datasets.fetch_waiting(storage())
     view = (await client.get("/api/v1/datasets")).json()[1]
-    assert (view["error"], view["described_runs"]) == ("Could not reach PRIDE", 0)
+    assert (view["error"], view["described_runs"]) == ("PRIDE did not answer. Trying again soon", 0)
     with SessionLocal() as session:
         session.get(Dataset, "PXD000001").checked_at = utcnow() - timedelta(hours=2)
         session.commit()

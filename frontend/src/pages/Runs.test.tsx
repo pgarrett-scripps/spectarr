@@ -15,7 +15,9 @@ vi.mock('../api/client', () => ({
     assignRuns: vi.fn(),
     project: vi.fn(),
     runs: vi.fn(),
-    runPage: vi.fn()
+    runPage: vi.fn(),
+    setRunValues: vi.fn(),
+    exportSdrf: vi.fn()
   }
 }))
 
@@ -29,7 +31,9 @@ const baseRun: Run = {
   name: 'Alpha run',
   projectName: 'Proteomics study',
   experimentName: 'Control cohort',
-  sampleName: 'Sample A',
+  about: { organism: 'Homo sapiens', tissue: 'liver' },
+  given: {},
+  values: [],
   instrument: 'Orbitrap',
   acquiredAt: '2026-08-20T00:00:00Z',
   importedAt: '2026-08-21T00:00:00Z',
@@ -52,7 +56,8 @@ function mockRunPages(runs: Run[]) {
       nextOffset: offset + limit < items.length ? offset + limit : null,
       experimentCounts: Object.fromEntries(runs.map(run => [run.experimentId, runs.filter(item => item.experimentId === run.experimentId).length])),
       instruments: [...new Set(runs.map(run => run.instrument))],
-      methods: [...new Set(runs.flatMap(run => run.acquisitionMethod ?? []))]
+      methods: [...new Set(runs.flatMap(run => run.acquisitionMethod ?? []))],
+      datasets: [...new Set(runs.flatMap(run => run.dataset ?? []))]
     }
   })
 }
@@ -86,8 +91,7 @@ describe('project run list', () => {
       description: 'Study',
       runCount: 2,
       sizeBytes: 200,
-      updatedAt: '2026-08-21T00:00:00Z',
-      metadata: {}
+      updatedAt: '2026-08-21T00:00:00Z'
     })
     vi.mocked(api.experiments).mockResolvedValue([
       { id: 'experiment-1', projectId: 'project-1', name: 'Control cohort' },
@@ -124,8 +128,7 @@ describe('project run list', () => {
       name: 'Proteomics study',
       runCount: 1,
       sizeBytes: 100,
-      updatedAt: '2026-08-21T00:00:00Z',
-      metadata: {}
+      updatedAt: '2026-08-21T00:00:00Z'
     })
     vi.mocked(api.experiments).mockResolvedValue([{ id: 'experiment-1', projectId: 'project-1', name: 'Control cohort' }])
     mockRunPages([baseRun])
@@ -145,8 +148,7 @@ describe('project run list', () => {
       name: 'Proteomics study',
       runCount: 1,
       sizeBytes: 100,
-      updatedAt: '2026-08-21T00:00:00Z',
-      metadata: {}
+      updatedAt: '2026-08-21T00:00:00Z'
     })
     vi.mocked(api.experiments).mockResolvedValue([{ id: 'experiment-1', projectId: 'project-1', name: 'Control cohort' }])
     mockRunPages([baseRun])
@@ -161,7 +163,7 @@ describe('project run list', () => {
 })
 
 it('pages through runs and resets pagination when filters change', async () => {
-  vi.mocked(api.project).mockResolvedValue({ id: 'project-1', name: 'Study', runCount: 102, sizeBytes: 0, updatedAt: '', metadata: {} })
+  vi.mocked(api.project).mockResolvedValue({ id: 'project-1', name: 'Study', runCount: 102, sizeBytes: 0, updatedAt: '' })
   vi.mocked(api.experiments).mockResolvedValue([{ id: 'experiment-1', projectId: 'project-1', name: 'Control cohort' }])
   mockRunPages(Array.from({ length: 102 }, (_, index) => ({ ...baseRun, id: `run-${index}`, name: `Acquisition ${index}` })))
   render(<MemoryRouter initialEntries={['/projects/project-1/runs']}>
@@ -179,7 +181,7 @@ it('pages through runs and resets pagination when filters change', async () => {
 })
 
 it('keeps the search field mounted while the next result is loading', async () => {
-  vi.mocked(api.project).mockResolvedValue({ id: 'project-1', name: 'Study', runCount: 1, sizeBytes: 0, updatedAt: '', metadata: {} })
+  vi.mocked(api.project).mockResolvedValue({ id: 'project-1', name: 'Study', runCount: 1, sizeBytes: 0, updatedAt: '' })
   vi.mocked(api.experiments).mockResolvedValue([])
   mockRunPages([baseRun])
   render(<MemoryRouter initialEntries={['/projects/project-1/runs']}>
@@ -197,7 +199,7 @@ it('keeps the search field mounted while the next result is loading', async () =
 })
 
 function renderProject(path = '/projects/project-1/runs') {
-  vi.mocked(api.project).mockResolvedValue({ id: 'project-1', name: 'Study', runCount: 2, sizeBytes: 0, updatedAt: '', metadata: {} })
+  vi.mocked(api.project).mockResolvedValue({ id: 'project-1', name: 'Study', runCount: 2, sizeBytes: 0, updatedAt: '' })
   render(<MemoryRouter initialEntries={[path]}><Routes>
     <Route path="/projects/:projectId/runs" element={<Runs />} />
     <Route path="/inbox" element={<Runs inbox />} />
@@ -215,7 +217,7 @@ it('does not present a failed request as an empty project', async () => {
 it('moves inbox runs to a project', async () => {
   auth.user.role = 'operator'
   mockRunPages([{ ...baseRun, projectId: undefined, assignmentStatus: 'needs_assignment' } as Run])
-  vi.mocked(api.projects).mockResolvedValue([{ id: 'project-1', name: 'Study', runCount: 0, sizeBytes: 0, updatedAt: '', metadata: {} }])
+  vi.mocked(api.projects).mockResolvedValue([{ id: 'project-1', name: 'Study', runCount: 0, sizeBytes: 0, updatedAt: '' }])
   vi.mocked(api.experiments).mockResolvedValue([{ id: 'experiment-1', projectId: 'project-1', name: 'Control cohort' }])
   vi.mocked(api.assignRuns).mockResolvedValue([])
   renderProject('/inbox')
@@ -246,4 +248,65 @@ it('deletes an experiment only after its name is typed', async () => {
   fireEvent.change(within(dialog).getByRole('textbox'), { target: { value: 'Control cohort' } })
   fireEvent.click(confirm)
   await waitFor(() => expect(api.deleteExperiment).toHaveBeenCalledWith('experiment-1', 'Control cohort'))
+})
+
+describe('describing runs', () => {
+  const runs = Array.from({ length: 60 }, (_, index): Run => ({
+    ...baseRun, id: `run-${index}`, name: `Run ${index}`, given: index ? { tissue: 'liver' } : { tissue: 'colon', 'characteristics[age]': '8W' }
+  }))
+
+  it('sets only changed values on all matching runs', async () => {
+    auth.user.role = 'operator'
+    mockRunPages(runs)
+    vi.mocked(api.runs).mockResolvedValue(runs)
+    vi.mocked(api.setRunValues).mockResolvedValue({ runs: 60 })
+    renderProject()
+    expect((await screen.findAllByText('Homo sapiens, liver'))[0]).toBeVisible()
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Select all runs on this page' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Select all 60' }))
+    expect(await screen.findByText('60 selected')).toBeVisible()
+    fireEvent.click(screen.getByRole('button', { name: 'Set values' }))
+    const dialog = within(screen.getByRole('dialog', { name: 'Set values of 60 runs' }))
+    expect(dialog.getByLabelText('Organism')).toHaveAttribute('placeholder', 'Homo sapiens')
+    expect(dialog.getByLabelText('Tissue')).toHaveValue('')
+    expect(dialog.getByLabelText('Characteristics[age]')).toHaveAttribute('placeholder', 'Different values')
+    expect(dialog.getByRole('button', { name: 'Save' })).toBeDisabled()
+    fireEvent.change(dialog.getByLabelText('Dataset'), { target: { value: 'PXD000001' } })
+    fireEvent.change(dialog.getByLabelText('Condition'), { target: { value: 'treated' } })
+    fireEvent.click(dialog.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(api.setRunValues).toHaveBeenCalledWith(runs.map(run => run.id), { condition: 'treated' }, 'PXD000001'))
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+  })
+
+  it('keeps the dialog open when saving fails', async () => {
+    auth.user.role = 'operator'
+    mockRunPages(runs.slice(1, 2))
+    vi.mocked(api.setRunValues).mockRejectedValue(new Error('Unknown value'))
+    renderProject()
+    fireEvent.click(await screen.findByRole('checkbox', { name: 'Select Run 1' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Set values' }))
+    const dialog = within(screen.getByRole('dialog', { name: 'Set values' }))
+    fireEvent.change(dialog.getByLabelText('Tissue'), { target: { value: '' } })
+    fireEvent.click(dialog.getByRole('button', { name: 'Save' }))
+    expect(await dialog.findByRole('alert')).toHaveTextContent('Unknown value')
+    expect(api.setRunValues).toHaveBeenCalledWith(['run-1'], { tissue: '' }, undefined)
+  })
+
+  it('shows what an SDRF file is missing before it is downloaded', async () => {
+    mockRunPages(runs)
+    vi.mocked(api.runs).mockResolvedValue(runs)
+    vi.mocked(api.exportSdrf).mockResolvedValue({
+      content: 'source name\n', runs: 60, rows: 61, valid: false, missing: [{ column: 'comment[label]', name: 'label', rows: 3 }],
+      messages: [{ severity: 'error', message: 'Wrong age' }, { severity: 'warning', message: 'Minor' }]
+    })
+    renderProject()
+    fireEvent.click(await screen.findByRole('button', { name: 'SDRF' }))
+    const dialog = within(screen.getByRole('dialog', { name: 'Download SDRF' }))
+    expect(await dialog.findByText('60 runs, 61 rows. Not valid yet.')).toBeVisible()
+    expect(api.exportSdrf).toHaveBeenCalledWith(runs.map(run => run.id))
+    expect(dialog.getByRole('row', { name: 'label 3' })).toBeVisible()
+    expect(dialog.getByText('Wrong age')).toBeVisible()
+    expect(dialog.queryByText('Minor')).not.toBeInTheDocument()
+    expect(dialog.getByRole('button', { name: 'Download' })).toBeEnabled()
+  })
 })

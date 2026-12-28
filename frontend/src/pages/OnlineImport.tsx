@@ -2,7 +2,7 @@ import { ExternalLink, Search } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { api } from '../api/client'
-import { remoteApi, type RemoteImport, type RemoteSelection, type RepositoryDataset, type RepositoryFile, type RepositorySdrf } from '../api/remote'
+import { remoteApi, type RemoteImport, type RemoteSelection, type RepositoryDataset, type RepositoryFile } from '../api/remote'
 import { formatBytes } from '../components/Data'
 import { importKey } from '../components/importKey'
 import { Pager } from '../components/Pager'
@@ -18,7 +18,7 @@ const message = (error: unknown) => error instanceof Error ? error.message : 'Re
 
 function defaultSelection(file: RepositoryFile): RemoteSelection {
   const name = file.filename.replace(/\.(raw|mzml|mzxml|mgf|ms2)(\.gz)?$/i, '').slice(0, 255)
-  return { file_id: file.id, run_name: name, sample_name: name }
+  return { file_id: file.id, run_name: name }
 }
 
 export function OnlineImport({ projectId, projectName, experimentName, experiments, onProjectName, onExperimentName }: {
@@ -31,22 +31,16 @@ export function OnlineImport({ projectId, projectName, experimentName, experimen
   const [filter, setFilter] = useState<'all' | 'raw' | 'open'>('all')
   const [search, setSearch] = useState('')
   const [visibleLimit, setVisibleLimit] = useState(100)
-  const [sdrf, setSdrf] = useState<RepositorySdrf | null>(null)
-  const [sdrfId, setSdrfId] = useState('')
-  const [includeSdrf, setIncludeSdrf] = useState(true)
-  const [sdrfError, setSdrfError] = useState<string | null>(null)
   const [items, setItems] = useState<RemoteImport[]>([])
   const [error, setError] = useState<string | null>(null)
   const [pollError, setPollError] = useState<string | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
   const [enqueueError, setEnqueueError] = useState<string | null>(null)
   const [finding, setFinding] = useState(false)
-  const [sdrfLoading, setSdrfLoading] = useState(false)
   const [queueing, setQueueing] = useState(false)
   const [acting, setActing] = useState<string[]>([])
   const [downloadOffset, setDownloadOffset] = useState(0)
   const [notice, setNotice] = useState('')
-  const sdrfRequest = useRef(0)
   const attempt = useRef({ signature: '', key: '' })
 
   useEffect(() => {
@@ -69,25 +63,8 @@ export function OnlineImport({ projectId, projectName, experimentName, experimen
     }
   }, [projectId])
 
-  const loadSdrf = async (accession: string, fileId: string) => {
-    const current = ++sdrfRequest.current
-    setSdrfId(fileId)
-    setSdrf(null)
-    setSdrfError(null)
-    setSdrfLoading(true)
-    try {
-      const loaded = await remoteApi.sdrf(accession, fileId)
-      if (current === sdrfRequest.current) setSdrf(loaded)
-    } catch (reason) {
-      if (current === sdrfRequest.current) setSdrfError(message(reason))
-    } finally {
-      if (current === sdrfRequest.current) setSdrfLoading(false)
-    }
-  }
   const lookup = async () => {
     if (finding) return
-    sdrfRequest.current += 1
-    setSdrfLoading(false)
     setFinding(true)
     setError(null)
     setEnqueueError(null)
@@ -97,15 +74,8 @@ export function OnlineImport({ projectId, projectName, experimentName, experimen
     setSearch('')
     setFilter('all')
     setVisibleLimit(100)
-    setSdrf(null)
-    setSdrfId('')
-    setSdrfError(null)
-    setIncludeSdrf(true)
     try {
-      const found = await remoteApi.lookup(accession, projectId || undefined)
-      setDataset(found)
-      const available = found.files.find(file => file.is_sdrf)
-      if (available) void loadSdrf(found.accession, available.id)
+      setDataset(await remoteApi.lookup(accession, projectId || undefined))
     }
     catch (reason) { setError(message(reason)) }
     finally { setFinding(false) }
@@ -118,10 +88,9 @@ export function OnlineImport({ projectId, projectName, experimentName, experimen
     try {
       const destination = await api.prepareImport({ projectId: projectId || undefined, projectName, experimentName })
       const files = Object.values(selection)
-      const selectedSdrf = includeSdrf && sdrf ? { file_id: sdrf.file_id, sha256: sdrf.sha256 } : undefined
-      const signature = JSON.stringify([dataset.accession, destination.experimentId, files, selectedSdrf])
+      const signature = JSON.stringify([dataset.accession, destination.experimentId, files])
       if (attempt.current.signature !== signature) attempt.current = { signature, key: importKey() }
-      const created = await remoteApi.enqueue(dataset.accession, destination.experimentId, files, attempt.current.key, selectedSdrf)
+      const created = await remoteApi.enqueue(dataset.accession, destination.experimentId, files, attempt.current.key)
       setItems(current => [...created, ...current.filter(item => !created.some(row => row.id === item.id))])
       setSelection({})
       setDownloadOffset(0)
@@ -159,17 +128,11 @@ export function OnlineImport({ projectId, projectName, experimentName, experimen
     return next
   })
   const selectedBytes = dataset?.files.reduce((total, file) => total + (selection[file.id] ? file.byte_size : 0), 0) ?? 0
-  const sampleNames = (fileId: string) => {
-    if (!includeSdrf || !sdrf) return []
-    const column = sdrf.columns.findIndex(name => name.toLowerCase() === 'source name')
-    return [...new Set((sdrf.mappings[fileId] ?? []).map(index => sdrf.rows[index][column]))]
-  }
-  const updateName = (id: string, key: 'run_name' | 'sample_name', value: string) => setSelection(current => ({ ...current, [id]: { ...current[id], [key]: value } }))
+  const updateName = (id: string, value: string) => setSelection(current => ({ ...current, [id]: { ...current[id], run_name: value } }))
 
   const selectedCount = Object.keys(selection).length
   const allSelected = selectableMatches.length > 0 && !newMatches.length
   const toggleMatching = () => allSelected || exceedsLimit ? clearMatching() : selectMatching()
-  const sdrfFiles = dataset?.files.filter(file => file.is_sdrf) ?? []
   const visibleOffset = downloadOffset < items.length ? downloadOffset : 0
 
   return <>
@@ -209,7 +172,7 @@ export function OnlineImport({ projectId, projectName, experimentName, experimen
         {matchingFiles.length === 0 ? <p className="import-none">No matching files</p> : <div className="table-scroll"><table className="import-table repository-files">
           <thead><tr>
             <th><input name="selectMatching" type="checkbox" aria-label="Select all matching files" ref={node => { if (node) node.indeterminate = hasMatchingSelection && !allSelected }} checked={allSelected} disabled={queueing || !selectableMatches.length || exceedsLimit && !hasMatchingSelection} onChange={toggleMatching} /></th>
-            <th>File</th><th>Size</th><th>Run name</th><th>Sample</th>
+            <th>File</th><th>Size</th><th>Run name</th>
           </tr></thead>
           <tbody>{files.map(file => <tr key={file.id} className={file.supported ? undefined : 'unsupported'}>
             <td><input name="selectFile" type="checkbox" aria-label={`Select ${file.filename}`} disabled={queueing || !file.supported || !selection[file.id] && atSelectionLimit} checked={Boolean(selection[file.id])} onChange={event => {
@@ -223,30 +186,18 @@ export function OnlineImport({ projectId, projectName, experimentName, experimen
             }} /></td>
             <td><strong title={file.filename}>{file.filename}</strong>{(file.reason || file.previously_imported) && <small>{file.reason ?? 'Already in this project'}</small>}</td>
             <td>{formatBytes(file.byte_size)}</td>
-            <td>{selection[file.id] && <input name="runName" required maxLength={255} readOnly={queueing} aria-label={`Run name for ${file.filename}`} value={selection[file.id].run_name} onChange={event => updateName(file.id, 'run_name', event.target.value)} />}</td>
-            <td>{selection[file.id] && (sampleNames(file.id).length ? <span>{sampleNames(file.id).join(', ')}</span> : <input name="sampleName" required maxLength={255} readOnly={queueing} aria-label={`Sample for ${file.filename}`} value={selection[file.id].sample_name} onChange={event => updateName(file.id, 'sample_name', event.target.value)} />)}</td>
+            <td>{selection[file.id] && <input name="runName" required maxLength={255} readOnly={queueing} aria-label={`Run name for ${file.filename}`} value={selection[file.id].run_name} onChange={event => updateName(file.id, event.target.value)} />}</td>
           </tr>)}</tbody>
         </table></div>}
         {files.length < matchingFiles.length && <div className="import-more"><button type="button" className="button button-ghost button-small" onClick={() => setVisibleLimit(current => current + 100)}>Show 100 more</button><span className="muted-cell">{files.length} of {matchingFiles.length}</span></div>}
       </div>
-      {(sdrfFiles.length > 0 || dataset.sdrf_warning) && <div className="import-section repository-samples">
-        {dataset.sdrf_warning && <p>{dataset.sdrf_warning}</p>}
-        {sdrfFiles.length > 1 && <label><span>Sample table</span><select name="sdrfFile" value={sdrfId} disabled={queueing} onChange={event => void loadSdrf(dataset.accession, event.target.value)}>{sdrfFiles.map(file => <option key={file.id} value={file.id}>{file.filename}</option>)}</select></label>}
-        {sdrfLoading && <p className="muted-cell" role="status">Loading sample names</p>}
-        {sdrfError && <p className="field-error" role="alert">{sdrfError} <button type="button" className="button button-secondary button-small" onClick={() => void loadSdrf(dataset.accession, sdrfId)}>Retry</button></p>}
-        {sdrf && <>
-          <label className="check-field"><input name="includeSdrf" type="checkbox" checked={includeSdrf} disabled={queueing} onChange={event => setIncludeSdrf(event.target.checked)} /><span>Use sample names from {sdrf.filename}</span></label>
-          {includeSdrf && sdrf.warnings.map(warning => <p key={warning}>{warning}</p>)}
-          <details><summary>Preview {sdrf.rows.length} {sdrf.rows.length === 1 ? 'row' : 'rows'}</summary><div className="table-scroll repository-preview"><table><thead><tr>{sdrf.columns.map((column, index) => <th key={index}>{column}</th>)}</tr></thead><tbody>{sdrf.rows.slice(0, 10).map((row, index) => <tr key={index}>{row.map((value, column) => <td key={column}>{value}</td>)}</tr>)}</tbody></table></div>{sdrf.rows.length > 10 && <p className="muted-cell">First 10 rows</p>}</details>
-        </>}
-      </div>}
       {enqueueError && <p className="field-error import-error" role="alert">{enqueueError}</p>}
       <div className="import-actions repository-submit">
         <span className={selectedBytes > dataset.free_bytes ? 'batch-import-error' : 'muted-cell'}>
           {selectedCount} selected, {formatBytes(selectedBytes)} of {formatBytes(dataset.free_bytes)} free on the server{(exceedsLimit || atSelectionLimit) && '. 500 files at most'}
         </span>
         {selectedCount > 0 && <button type="button" className="button button-ghost button-small" onClick={() => setSelection({})} disabled={queueing}>Clear selection</button>}
-        <button type="submit" className="button button-primary" disabled={queueing || sdrfLoading || !selectedCount || selectedCount > 500}>{queueing ? 'Starting' : selectedCount ? `Download ${selectedCount} ${selectedCount === 1 ? 'file' : 'files'}` : 'Download'}</button>
+        <button type="submit" className="button button-primary" disabled={queueing || !selectedCount || selectedCount > 500}>{queueing ? 'Starting' : selectedCount ? `Download ${selectedCount} ${selectedCount === 1 ? 'file' : 'files'}` : 'Download'}</button>
       </div>
       {notice && <p className="import-notice" role="status">{notice}</p>}
     </form>}
@@ -262,7 +213,6 @@ export function OnlineImport({ projectId, projectName, experimentName, experimen
             <td className="import-status">
               <span className={item.state === 'succeeded' ? 'batch-import-complete' : item.state === 'failed' ? 'batch-import-error' : undefined}>{cancelling ? 'Canceling' : stateLabels[item.state]}</span>
               {item.state === 'downloading' && !cancelling && <><progress aria-label={`Download progress for ${item.filename}`} max={item.byte_size || 1} value={item.bytes_received} /><small>{formatBytes(item.bytes_received)} of {formatBytes(item.byte_size)}</small></>}
-              {item.state === 'succeeded' && Boolean(item.sdrf_rows) && <small>{item.sdrf_rows} sample {item.sdrf_rows === 1 ? 'row' : 'rows'} added</small>}
               {item.error && <small className="batch-import-error">{item.error}</small>}
             </td>
             <td className="import-row-action">

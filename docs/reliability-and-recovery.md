@@ -6,7 +6,7 @@ The September 2026 reliability pass addresses the nine prioritized findings in t
 
 Project visibility is applied before listing, counting, and paginating project data. Spectrum catalog queries are explicitly read operations even though they use POST. Processing batch visibility requires access to every project represented by its selected scope.
 
-The run endpoint accepts `project_id`, `experiment_id`, `sample_id`, `assignment_status`, and `query`. Search covers run, project, experiment, sample, and instrument names. Percent and underscore characters are treated literally. Ordering includes a stable run ID tie breaker.
+The run endpoint accepts `project_id`, `experiment_id`, `dataset`, `assignment_status`, and `query`. Search covers run, project, experiment, and dataset names and every known value of a run. Percent and underscore characters are treated literally. Ordering includes a stable run ID tie breaker.
 
 Existing clients receive a list by default. The dashboard requests `page=true` and receives `items`, `total`, `next_offset`, and `experiment_counts`. CSV export follows every page of the current filter. Selection applies to the displayed page and clears when pagination or filters change.
 

@@ -5,6 +5,7 @@ import { useAuth } from './auth/AuthContext'
 import { Layout } from './components/Layout'
 import { Agents } from './pages/Agents'
 import { Automation } from './pages/Automation'
+import { Datasets } from './pages/Datasets'
 import { ImportRun } from './pages/ImportRun'
 import { Jobs } from './pages/Jobs'
 import { ExternalFiles } from './pages/ExternalFiles'
@@ -12,7 +13,7 @@ import { Projects } from './pages/Library'
 import { Login } from './pages/Login'
 import { NotFound } from './pages/NotFound'
 import { Overview } from './pages/Overview'
-import { ProjectMetadata } from './pages/ProjectMetadata'
+import { ProjectDetails } from './pages/ProjectDetails'
 import { RunDetail } from './pages/RunDetail'
 import { Runs } from './pages/Runs'
 import { SettingsPage } from './pages/SettingsPage'
@@ -33,7 +34,8 @@ export default function App() {
     <Route path="/runs/import" element={auth.user.role === 'admin' || auth.user.role === 'operator' ? <ImportRun /> : <Navigate to="/projects" replace />} />
     <Route path="/runs/:runId/:tab?" element={<RunDetail />} />
     <Route path="/projects/:projectId/external" element={<ExternalFiles />} />
-    <Route path="/projects/:projectId/metadata" element={<ProjectMetadata />} />
+    <Route path="/projects/:projectId/details" element={<ProjectDetails />} />
+    <Route path="/datasets" element={<Datasets />} />
     <Route path="/jobs" element={<Jobs />} />
     <Route path="/activity" element={<Navigate to="/jobs" replace />} />
     <Route path="/processing" element={<Navigate to="/jobs" replace />} />

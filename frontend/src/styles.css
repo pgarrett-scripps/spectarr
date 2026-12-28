@@ -655,7 +655,7 @@ td:last-child { gap: 1px }
 .form-fields { border: 0 }
 .form-fields { margin: 0 }
 .form-fields { min-width: 0 }
-.form-fields:not(.modal-fields):not(.metadata-form-grid) { padding: 0 }
+.form-fields:not(.modal-fields) { padding: 0 }
 .modal-card { max-height: calc(100dvh - 40px) }
 .modal-card { overflow-y: auto }
 
@@ -1268,9 +1268,9 @@ td .status-processing, td .status-running { padding-left: 0 }
 /* Project tabs and import */
 .import-panel [hidden] { display: none !important }
 .import-source { padding: 18px 22px 0 }
-.import-files .table-search input:focus-visible, .external-search input:focus-visible, .sdrf-panel-body .table-search input:focus-visible { outline: 0 }
-.import-files .table-search:focus-within, .external-search:focus-within, .sdrf-panel-body .table-search:focus-within { border-color: var(--primary) }
-.import-files .table-search:focus-within, .external-search:focus-within, .sdrf-panel-body .table-search:focus-within { box-shadow: 0 0 0 1px var(--primary) }
+.import-files .table-search input:focus-visible, .external-search input:focus-visible { outline: 0 }
+.import-files .table-search:focus-within, .external-search:focus-within { border-color: var(--primary) }
+.import-files .table-search:focus-within, .external-search:focus-within { box-shadow: 0 0 0 1px var(--primary) }
 .import-section { padding: 18px 22px }
 .import-panel > .message-banner { margin: 18px 22px 0 }
 .drop-zone { min-height: 170px }
@@ -1299,23 +1299,23 @@ td .status-processing, td .status-running { padding-left: 0 }
 .import-paths { justify-items: start }
 .import-paths { gap: 12px }
 .import-paths label { width: 100% }
-.import-paths label > span, .repository-find label > span, .import-rename label > span, .metadata-form label > span, .external-actions label > span, .sdrf-column-add label > span, .repository-samples label:not(.check-field) > span { display: block }
-.import-paths label > span, .repository-find label > span, .import-rename label > span, .metadata-form label > span, .external-actions label > span, .sdrf-column-add label > span, .repository-samples label:not(.check-field) > span { margin-bottom: 7px }
-.import-paths label > span, .repository-find label > span, .import-rename label > span, .metadata-form label > span, .external-actions label > span, .sdrf-column-add label > span, .repository-samples label:not(.check-field) > span { color: var(--muted) }
-.import-paths label > span, .repository-find label > span, .import-rename label > span, .metadata-form label > span, .external-actions label > span, .sdrf-column-add label > span, .repository-samples label:not(.check-field) > span { font-size: 13px }
-.import-paths textarea, .repository-find input, .import-rename input, .metadata-form input, .metadata-form textarea, .external-actions select, .sdrf-column-add input, .sdrf-columns li input, .repository-samples select { width: 100% }
-.import-paths textarea, .repository-find input, .import-rename input, .metadata-form input, .metadata-form textarea, .external-actions select, .sdrf-column-add input, .sdrf-columns li input, .repository-samples select { min-height: 38px }
-.import-paths textarea, .repository-find input, .import-rename input, .metadata-form input, .metadata-form textarea, .external-actions select, .sdrf-column-add input, .sdrf-columns li input, .repository-samples select { padding: 8px 10px }
-.import-paths textarea, .repository-find input, .import-rename input, .metadata-form input, .metadata-form textarea, .external-actions select, .sdrf-column-add input, .sdrf-columns li input, .repository-samples select { border: 1px solid var(--border) }
-.import-paths textarea, .repository-find input, .import-rename input, .metadata-form input, .metadata-form textarea, .external-actions select, .sdrf-column-add input, .sdrf-columns li input, .repository-samples select { border-radius: 4px }
-.import-paths textarea, .repository-find input, .import-rename input, .metadata-form input, .metadata-form textarea, .external-actions select, .sdrf-column-add input, .sdrf-columns li input, .repository-samples select { color: var(--text) }
-.import-paths textarea, .repository-find input, .import-rename input, .metadata-form input, .metadata-form textarea, .external-actions select, .sdrf-column-add input, .sdrf-columns li input, .repository-samples select { background: var(--panel) }
-.import-paths textarea, .repository-find input, .import-rename input, .metadata-form input, .metadata-form textarea, .external-actions select, .sdrf-column-add input, .sdrf-columns li input, .repository-samples select { font: inherit }
-.import-paths textarea, .repository-find input, .import-rename input, .metadata-form input, .metadata-form textarea, .external-actions select, .sdrf-column-add input, .sdrf-columns li input, .repository-samples select { font-size: 14px }
+.import-paths label > span, .repository-find label > span, .import-rename label > span, .metadata-form label > span, .external-actions label > span { display: block }
+.import-paths label > span, .repository-find label > span, .import-rename label > span, .metadata-form label > span, .external-actions label > span { margin-bottom: 7px }
+.import-paths label > span, .repository-find label > span, .import-rename label > span, .metadata-form label > span, .external-actions label > span { color: var(--muted) }
+.import-paths label > span, .repository-find label > span, .import-rename label > span, .metadata-form label > span, .external-actions label > span { font-size: 13px }
+.import-paths textarea, .repository-find input, .import-rename input, .metadata-form input, .metadata-form textarea, .external-actions select { width: 100% }
+.import-paths textarea, .repository-find input, .import-rename input, .metadata-form input, .metadata-form textarea, .external-actions select { min-height: 38px }
+.import-paths textarea, .repository-find input, .import-rename input, .metadata-form input, .metadata-form textarea, .external-actions select { padding: 8px 10px }
+.import-paths textarea, .repository-find input, .import-rename input, .metadata-form input, .metadata-form textarea, .external-actions select { border: 1px solid var(--border) }
+.import-paths textarea, .repository-find input, .import-rename input, .metadata-form input, .metadata-form textarea, .external-actions select { border-radius: 4px }
+.import-paths textarea, .repository-find input, .import-rename input, .metadata-form input, .metadata-form textarea, .external-actions select { color: var(--text) }
+.import-paths textarea, .repository-find input, .import-rename input, .metadata-form input, .metadata-form textarea, .external-actions select { background: var(--panel) }
+.import-paths textarea, .repository-find input, .import-rename input, .metadata-form input, .metadata-form textarea, .external-actions select { font: inherit }
+.import-paths textarea, .repository-find input, .import-rename input, .metadata-form input, .metadata-form textarea, .external-actions select { font-size: 14px }
 .import-paths textarea, .metadata-form textarea { display: block }
 .import-paths textarea, .metadata-form textarea { resize: vertical }
 .import-paths textarea, .metadata-form textarea { line-height: 1.5 }
-.import-paths textarea:focus, .repository-find input:focus, .import-rename input:focus, .metadata-form input:focus, .metadata-form textarea:focus, .external-actions select:focus, .sdrf-column-add input:focus, .sdrf-columns li input:focus, .repository-samples select:focus { border-color: var(--primary) }
+.import-paths textarea:focus, .repository-find input:focus, .import-rename input:focus, .metadata-form input:focus, .metadata-form textarea:focus, .external-actions select:focus { border-color: var(--primary) }
 .import-panel .import-destination { padding: 0 22px 20px }
 .import-panel .form-grid input { height: 38px }
 .import-panel .form-grid input { border-radius: 4px }
@@ -1405,19 +1405,10 @@ td .status-processing, td .status-running { padding-left: 0 }
 .repository-dataset h2 a:hover { color: var(--primary) }
 .repository-dataset h2 a:hover { text-decoration: underline }
 .repository-files tr.unsupported td { color: var(--muted) }
-.repository-samples { padding: 16px 22px }
-.repository-samples { display: grid }
-.repository-samples { gap: 10px }
-.repository-samples { border-top: 1px solid var(--border-soft) }
-.repository-samples select { max-width: 520px }
-.repository-samples summary, .metadata-form summary, .sdrf-options summary, .external-detail summary { width: fit-content }
-.repository-samples summary, .metadata-form summary, .sdrf-options summary, .external-detail summary { color: var(--primary) }
-.repository-samples summary, .metadata-form summary, .sdrf-options summary, .external-detail summary { cursor: pointer }
-.repository-samples summary, .metadata-form summary, .sdrf-options summary, .external-detail summary { font-size: 13px }
-.repository-preview { max-height: 280px }
-.repository-preview { margin-top: 10px }
-.repository-preview { overflow: auto }
-.repository-preview { border: 1px solid var(--border-soft) }
+.external-detail summary { width: fit-content }
+.external-detail summary { color: var(--primary) }
+.external-detail summary { cursor: pointer }
+.external-detail summary { font-size: 13px }
 .repository-submit { padding: 14px 22px }
 .repository-submit { display: flex }
 .repository-submit { flex-wrap: wrap }
@@ -1498,159 +1489,24 @@ td .status-processing, td .status-running { padding-left: 0 }
 .metadata-form { display: grid }
 .metadata-form { gap: 16px }
 .metadata-form input[readonly], .metadata-form textarea[readonly] { background: var(--panel-soft) }
-.metadata-grid { margin-top: 14px }
-.metadata-grid { display: grid }
-.metadata-grid { grid-template-columns: 1fr 1fr }
-.metadata-grid { gap: 16px }
 .metadata-save { display: flex }
 .metadata-save { align-items: center }
 .metadata-save { justify-content: flex-end }
 .metadata-save { gap: 14px }
 .metadata-save { color: var(--muted) }
 .metadata-save { font-size: 13px }
-.sdrf-panel-body { padding: 18px 22px }
-.sdrf-panel-body > .message-banner, .submission-body > .message-banner { margin: 0 }
-.sdrf-commands { margin-bottom: 14px }
-.sdrf-commands { display: flex }
-.sdrf-commands { flex-wrap: wrap }
-.sdrf-commands { align-items: center }
-.sdrf-commands { gap: 10px 22px }
-.sdrf-command-group { display: flex }
-.sdrf-command-group { flex-wrap: wrap }
-.sdrf-command-group { gap: 8px }
-.sdrf-summary-line { margin-right: auto }
-.sdrf-summary-line { display: flex }
-.sdrf-summary-line { gap: 12px }
-.sdrf-summary-line { color: var(--muted) }
-.sdrf-summary-line { font-size: 13px }
-.sdrf-summary-line strong { font-weight: 500 }
-.sdrf-summary-line .is-unsaved { color: var(--amber) }
-.sdrf-summary-line .is-invalid { color: var(--red) }
-.sdrf-notice { margin: 0 0 12px }
-.sdrf-notice { color: var(--muted) }
-.sdrf-notice { font-size: 13px }
-.sdrf-notice:empty { display: none }
-.sdrf-panel-body > .field-error { margin: 0 0 12px }
-.sdrf-problems { margin-bottom: 18px }
-.sdrf-problems { border: 1px solid var(--border-soft) }
-.sdrf-problems { border-radius: 4px }
-.sdrf-problems h3 { margin: 0 }
-.sdrf-problems h3 { padding: 10px 14px }
-.sdrf-problems h3 { border-bottom: 1px solid var(--border-soft) }
-.sdrf-problems h3 { font-size: 13px }
-.sdrf-problems h3 { font-weight: 600 }
-.sdrf-problems ul { max-height: 210px }
-.sdrf-problems ul { margin: 0 }
-.sdrf-problems ul { padding: 4px 0 }
-.sdrf-problems ul { overflow: auto }
-.sdrf-problems ul { list-style: none }
-.sdrf-problems ul { font-size: 13px }
-.sdrf-problems li > span, .sdrf-problems li > button { width: 100% }
-.sdrf-problems li > span, .sdrf-problems li > button { padding: 6px 14px }
-.sdrf-problems li > span, .sdrf-problems li > button { display: block }
-.sdrf-problems li > span, .sdrf-problems li > button { border: 0 }
-.sdrf-problems li > span, .sdrf-problems li > button { color: var(--text) }
-.sdrf-problems li > span, .sdrf-problems li > button { background: none }
-.sdrf-problems li > span, .sdrf-problems li > button { font: inherit }
-.sdrf-problems li > span, .sdrf-problems li > button { text-align: left }
-.sdrf-problems li > span, .sdrf-problems li > button { overflow-wrap: anywhere }
-.sdrf-problems li > button { cursor: pointer }
-.sdrf-problems li > button:hover { background: var(--panel-soft) }
-.sdrf-problems li strong { margin-right: 6px }
-.sdrf-problems li strong { font-weight: 600 }
-.sdrf-problems li.is-error strong { color: var(--red) }
-.sdrf-problems p { margin: 0 }
-.sdrf-problems p { padding: 8px 14px }
-.sdrf-problems p { color: var(--muted) }
-.sdrf-problems p { font-size: 13px }
-.sdrf-table { border: 1px solid var(--border-soft) }
-.sdrf-table { border-radius: 4px }
-.sdrf-table th, .sdrf-table td { padding: 6px 5px }
-.sdrf-table thead th { padding: 8px 14px }
-.sdrf-table td input { width: 190px }
-.sdrf-table td input { height: 34px }
-.sdrf-table td input { padding: 0 9px }
-.sdrf-table td input { border: 1px solid transparent }
-.sdrf-table td input { border-radius: 4px }
-.sdrf-table td input { color: var(--text) }
-.sdrf-table td input { background: transparent }
-.sdrf-table td input { font: inherit }
-.sdrf-table td input { font-size: 13px }
-.sdrf-table td input { text-overflow: ellipsis }
-.sdrf-table td input:hover { border-color: var(--border) }
-.sdrf-table td input:focus { border-color: var(--primary) }
-.sdrf-table td input:focus { background: var(--panel) }
-.sdrf-table td input[aria-invalid='true'] { border-color: var(--red) }
-.sdrf-table td .field-error { max-width: 190px }
-.sdrf-table td .field-error { margin: 4px 0 0 }
-.sdrf-table td .field-error { display: block }
-.sdrf-table td .field-error { font-size: 12px }
-.sdrf-table .sdrf-number { position: sticky }
-.sdrf-table .sdrf-number { left: 0 }
-.sdrf-table .sdrf-number { z-index: 1 }
-.sdrf-table .sdrf-number { min-width: 46px }
-.sdrf-table .sdrf-number { text-align: right }
-.sdrf-table tbody .sdrf-number { border-top: 1px solid var(--border) }
-.sdrf-table .sdrf-name { position: sticky }
-.sdrf-table .sdrf-name { left: 46px }
-.sdrf-table .sdrf-name { z-index: 1 }
-.sdrf-table td.sdrf-name { background: var(--panel) }
-.sdrf-options { margin-top: 16px }
-.sdrf-options fieldset { margin: 14px 0 }
-.sdrf-options fieldset { padding: 0 }
-.sdrf-options fieldset { display: flex }
-.sdrf-options fieldset { flex-wrap: wrap }
-.sdrf-options fieldset { gap: 10px 20px }
-.sdrf-options fieldset { border: 0 }
-.sdrf-options legend { margin-bottom: 8px }
-.sdrf-options legend { padding: 0 }
-.sdrf-options legend { color: var(--muted) }
-.sdrf-options legend { font-size: 13px }
-.sdrf-columns { padding: 19px }
-.sdrf-columns { display: grid }
-.sdrf-columns { gap: 16px }
-.sdrf-columns .modal-actions { padding: 0 }
-.sdrf-column-add { display: flex }
-.sdrf-column-add { align-items: flex-end }
-.sdrf-column-add { gap: 10px }
-.sdrf-column-add label { flex: 1 }
-.sdrf-columns ul { max-height: 45vh }
-.sdrf-columns ul { margin: 0 }
-.sdrf-columns ul { padding: 0 }
-.sdrf-columns ul { overflow: auto }
-.sdrf-columns ul { list-style: none }
-.sdrf-columns li { min-height: 46px }
-.sdrf-columns li { padding: 3px }
-.sdrf-columns li { display: flex }
-.sdrf-columns li { align-items: center }
-.sdrf-columns li { gap: 8px }
-.sdrf-columns li > span { flex: 1 }
-.sdrf-columns li > span { overflow-wrap: anywhere }
-.sdrf-columns li button { flex: none }
-.submission-body { padding: 18px 22px }
-.submission-checks { margin: 0 0 18px }
-.submission-checks { padding: 0 }
-.submission-checks { display: grid }
-.submission-checks { gap: 10px }
-.submission-checks { list-style: none }
-.submission-checks li { display: flex }
-.submission-checks li { align-items: center }
-.submission-checks li { gap: 9px }
-.submission-checks svg { flex: none }
-.submission-checks svg { color: var(--muted) }
-.submission-checks .is-done svg { color: var(--green) }
 @media (max-width: 700px) {
   .import-source { padding: 14px 14px 0 }
   .import-section { padding: 14px }
   .import-panel .import-destination { padding: 0 14px 16px }
   .import-panel .import-destination { grid-template-columns: 1fr }
-  .import-files > .list-toolbar, .import-rename, .repository-samples, .repository-submit, .import-panel .import-actions, .import-error, .import-notice, .import-more { padding-left: 14px }
-  .import-files > .list-toolbar, .import-rename, .repository-samples, .repository-submit, .import-panel .import-actions, .import-error, .import-notice, .import-more { padding-right: 14px }
-  .import-rename, .metadata-grid { grid-template-columns: 1fr }
+  .import-files > .list-toolbar, .import-rename, .repository-submit, .import-panel .import-actions, .import-error, .import-notice, .import-more { padding-left: 14px }
+  .import-files > .list-toolbar, .import-rename, .repository-submit, .import-panel .import-actions, .import-error, .import-notice, .import-more { padding-right: 14px }
+  .import-rename { grid-template-columns: 1fr }
   .import-rename > button { margin-top: 0 }
   .import-rename > button { justify-self: start }
   .import-table th:first-child, .import-table td:first-child, .repository-dataset { padding-left: 14px }
-  .metadata-form, .sdrf-panel-body, .submission-body { padding: 14px }
+  .metadata-form { padding: 14px }
   .panel-header { padding: 14px }
   .panel-header { min-height: 0 }
   .import-source .segmented button { flex: 1 1 auto }
@@ -1665,9 +1521,6 @@ td .status-processing, td .status-running { padding-left: 0 }
   .external-folders tbody td { padding: 0 }
   .external-folders tbody td { border: 0 }
   .external-folders .row-actions { justify-content: flex-start }
-  .sdrf-table .sdrf-name { position: static }
-  .sdrf-summary-line { width: 100% }
-  .sdrf-table td input { width: 160px }
 }
 /* end project tabs and import */
 
@@ -1897,3 +1750,37 @@ td .status-processing, td .status-running { padding-left: 0 }
   .segmented button { flex: 1 }
   .segmented button { padding: 0 6px }
 }
+.fact-column { min-width: 0 }
+.fact-column { display: grid }
+.fact-column { gap: 18px }
+.fact-list small { color: var(--muted) }
+.fact-list a { color: var(--primary) }
+.fact-list dt { overflow-wrap: anywhere }
+.value-source { margin-left: 8px }
+.value-source { padding: 1px 6px }
+.value-source { border: 1px solid var(--border) }
+.value-source { border-radius: 4px }
+.value-source { color: var(--muted) }
+.value-source { font-size: 11px }
+.run-values-form { grid-template-columns: 1fr 1fr }
+.run-values-form details { grid-column: 1 / -1 }
+.run-values-form summary { width: fit-content }
+.run-values-form summary { color: var(--primary) }
+.run-values-form summary { font-size: 13px }
+.run-values-form summary { cursor: pointer }
+.run-values-form details > div { margin-top: 15px }
+.run-values-form details > div { display: grid }
+.run-values-form details > div { gap: 15px }
+.sdrf-missing { width: 100% }
+.sdrf-missing { font-size: 13px }
+.sdrf-errors { max-height: 210px }
+.sdrf-errors { margin: 0 }
+.sdrf-errors { padding-left: 18px }
+.sdrf-errors { overflow: auto }
+.sdrf-errors { color: var(--red) }
+.sdrf-errors { font-size: 13px }
+.datasets-table select { width: 100% }
+.datasets-table select { max-width: 380px }
+.datasets-table label.icon-button { display: inline-flex }
+.datasets-table label.icon-button { cursor: pointer }
+.datasets-table .row-link + a { color: var(--muted) }

@@ -1,4 +1,4 @@
-import { Activity, ChartNoAxesColumnIncreasing, FolderOpen, HardDrive, Inbox, LayoutDashboard, List, LogOut, Menu, RadioTower, Search, Settings, Workflow, X } from 'lucide-react'
+import { Activity, ChartNoAxesColumnIncreasing, Database, FolderOpen, HardDrive, Inbox, LayoutDashboard, List, LogOut, Menu, RadioTower, Search, Settings, Workflow, X } from 'lucide-react'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { NavLink, useLocation, useNavigate } from 'react-router-dom'
 import { useAuth } from '../auth/AuthContext'
@@ -9,6 +9,7 @@ const navigation = [
     { label: 'Overview', path: '/', icon: LayoutDashboard },
     { label: 'Projects', path: '/projects', icon: FolderOpen },
     { label: 'All runs', path: '/runs', icon: List },
+    { label: 'Datasets', path: '/datasets', icon: Database },
     { label: 'Inbox', path: '/inbox', icon: Inbox }
   ],
   [
