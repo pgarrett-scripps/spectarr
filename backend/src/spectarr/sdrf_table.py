@@ -224,8 +224,16 @@ def link_metadata(before: dict[str, Any], values: Cells) -> dict[str, Any]:
 
 
 def row_cells(run: Run, link: RunSample | None) -> Cells:
+    cells = run_cells(run, {**sample_given(link.sample if link else run.sample), **run_given(run), **link_given(link)})
     sample = link.sample if link else run.sample
-    cells = {**sample_given(sample), **run_given(run), **link_given(link)}
+    cells[SOURCE_COLUMN] = [source_name(sample) if sample else run.name]
+    cells[LABEL_COLUMN] = [link.label if link else LABEL_FREE]
+    return cells
+
+
+def run_cells(run: Run, given: Cells) -> Cells:
+    """Complete given values with what the files say and with defaults."""
+    cells = dict(given)
     assay = cells.get(ASSAY_COLUMN)
     for column, value in sdrf_values(run).items():
         if is_blank(cells.get(column, [])):
@@ -233,8 +241,6 @@ def row_cells(run: Run, link: RunSample | None) -> Cells:
     for column in REQUIRED_COLUMNS:
         cells.setdefault(column, [DEFAULTS.get(column, MISSING)])
     cells.update(file_cells(run, library=False))
-    cells[SOURCE_COLUMN] = [source_name(sample) if sample else run.name]
-    cells[LABEL_COLUMN] = [link.label if link else LABEL_FREE]
     cells[ASSAY_COLUMN] = assay or [run.name]
     return cells
 
@@ -430,11 +436,13 @@ class Changes:
     replace: an edited table, where an emptied cell or a removed column clears the value.
     keep: existing values win. Without either, the new values win and empty cells change nothing.
     runs: the runs that this change describes. A sample that other runs use as well is not changed by an import.
+    renamed: runs whose assay name the edited table replaced with a generated one.
     """
 
     replace: bool = False
     keep: bool = False
     runs: set[str] = field(default_factory=set)
+    renamed: set[str] = field(default_factory=set)
     before: dict[str, Cells] = field(default_factory=dict)
 
     def merge(self, given: Cells, shown: Cells, new: Cells) -> Cells:
@@ -636,11 +644,11 @@ def save_links(session: Session, run: Run, planned: list[dict[str, Any]]) -> Non
 
 def update_channel(run: Run, channel: Channel, cells: Cells, changes: Changes) -> None:
     new = {column: values for column, values in cells.items() if column not in OWN_COLUMNS and not is_sample_column(column)}
-    if new.get(ASSAY_COLUMN) in ([run.name], [f"{run.name} {run.id[:8]}"]):
+    if new.get(ASSAY_COLUMN) in ([run.name], [f"{run.name} {run.id[:8]}"]) and (not changes.replace or run.id in changes.renamed):
         # A name that Spectarr gave because the assay has none, or shares it with another run.
         new[ASSAY_COLUMN] = channel.shown[ASSAY_COLUMN]
     merged = changes.merge(channel.values, channel.shown, new)
-    for column in SAMPLE_NAMES:
+    for column in sample_given(channel.sample):
         # An emptied cell also hides the value that the sample has for it.
         if changes.replace and new.get(column) == [""] and column not in merged:
             merged[column] = [MISSING]
@@ -648,7 +656,7 @@ def update_channel(run: Run, channel: Channel, cells: Cells, changes: Changes) -
 
 
 def find_channels(
-    session: Session, run: Run, current: list[Channel], cells: Cells, changes: Changes, dataset: str, sample_id: str | None
+    session: Session, run: Run, current: list[Channel], cells: Cells, changes: Changes, dataset: str, sample_id: str | None, alone: bool
 ) -> list[Channel]:
     """Find or make the samples in the run that a row describes, and update them. An unclear row has none."""
     linked = [channel for channel in current if channel.sample]
@@ -656,7 +664,7 @@ def find_channels(
     about = {column: values for column, values in cells.items() if is_sample_column(column)}
     if not name:
         return []
-    if not linked and name == run.name and all(
+    if alone and not linked and name == run.name and label in ("", LABEL_FREE) and all(
         is_blank(values) or values == current[0].shown.get(column) for column, values in about.items()
     ):
         # The table shows a run without a sample under its own name.
@@ -669,6 +677,7 @@ def find_channels(
             return []
         if changes.keep and linked and not is_placeholder(run):
             return []
+    before = None
     if changes.replace:
         before = next((channel for channel in linked if channel.sample and channel.sample.id == sample_id), None)
         sample, describes = edited_sample(session, run, name, sample_id)
@@ -695,10 +704,11 @@ def find_channels(
     same = [channel for channel in linked if channel.sample is sample]
     if changes.replace and len(same) == 1:
         return [replace_channel(same[0], sample, label)]
-    return [Channel(
-        sample, label or LABEL_FREE, values=common_cells([channel.values for channel in current]),
-        shown=common_cells([channel.shown for channel in current]) | {ASSAY_COLUMN: current[0].shown[ASSAY_COLUMN]},
-    )]
+    # What describes another sample does not carry over to a new one.
+    given = {column: values for column, values in run_given(run).items() if not linked or not is_link_column(column)}
+    if before:
+        return [Channel(sample, label or before.label, before.role, before.metadata, before.values, run_cells(run, before.values))]
+    return [Channel(sample, label or LABEL_FREE, values=given, shown=run_cells(run, given))]
 
 
 def replace_channel(channel: Channel, sample: Sample, label: str) -> Channel:
@@ -716,14 +726,16 @@ def store_rows(
     had_date = any(DATE_COLUMN in channel.values for channel in current)
     channels: dict[tuple[str, str], Channel] = {}
     for cells, sample_id in zip(rows, sample_ids or [None] * len(rows), strict=True):
-        for channel in find_channels(session, run, current, cells, changes, dataset, sample_id):
+        for channel in find_channels(session, run, current, cells, changes, dataset, sample_id, len(rows) == 1):
+            if channel.sample and (channel.sample.id, channel.label) in channels and changes.replace:
+                raise ValueError(f'Run "{run.name}" has the sample "{source_name(channel.sample)}" twice with the label "{channel.label}"')
             if channel.sample and (channel.sample.id, channel.label) not in channels:
                 update_channel(run, channel, cells, changes)
                 channels[(channel.sample.id, channel.label)] = channel
     result = list(channels.values())
     if not result:
         result = current
-        if any(named(cells, LABEL_COLUMN) for cells in rows) and any(channel.label != LABEL_FREE for channel in current):
+        if any(named(cells, LABEL_COLUMN) or named(cells, SOURCE_COLUMN) for cells in rows) and any(channel.label != LABEL_FREE for channel in current):
             # The rows describe other channels than the run has.
             return
         # Only the values that all rows share can be placed.
@@ -794,7 +806,9 @@ def save_table(session: Session, runs: list[Run], columns: list[str], rows: list
         sample.name = name[:255]
         if "sdrf_name" in sample.metadata_json:
             sample.metadata_json = {**sample.metadata_json, "sdrf_name": name}
-    changes = Changes(replace=True)
+    changes = Changes(replace=True, renamed={
+        row.run.id for row in build_table(runs).rows if row.cells[ASSAY_COLUMN] != row_cells(row.run, row.link)[ASSAY_COLUMN]
+    })
     for position, row in enumerate(cells):
         run = known.get(rows[position][0] or "") or matched[position]
         if run and len(by_run[run.id]) > 1 and not named(row, SOURCE_COLUMN):

@@ -670,3 +670,62 @@ async def test_row_for_a_missing_file_does_not_use_a_run_with_the_same_assay_nam
     run_id = await study.run(await study.experiment("One"), "a.raw", "run 1")
     table = await study.load("s.sdrf.tsv", ["source name", ORGANISM, FILE, "assay name"], ["S9", "homo sapiens", "missing.raw", "run 1"])
     assert (table["matched_rows"], cells(table)[run_id][ORGANISM]) == (0, "not available")
+
+
+DOSE = "factor value[dose]"
+
+
+async def test_added_sample_has_no_values_of_the_first(client: AsyncClient) -> None:
+    study = await Study.create(client, "Added sample")
+    experiment = await study.experiment("One")
+    await study.run(experiment, "plex.raw")
+    free = await study.run(experiment, "free.raw")
+    pooled = "characteristics[pooled sample]"
+    columns = ["source name", LABEL, FILE, DOSE, pooled]
+    await study.load("s.sdrf.tsv", columns, ["S1", "TMT126", "plex.raw", "x", "pooled"], ["F1", "label free sample", "free.raw", "x", "pooled"])
+    await study.load("t.sdrf.tsv", ["source name", LABEL, FILE], ["S2", "TMT127N", "plex.raw"], ["F2", "label free sample", "free.raw"])
+    found = by_sample(await study.table())
+    assert [(name, found[name][DOSE], found[name][pooled]) for name in ("S1", "S2", "F2")] == [
+        ("S1", "x", "pooled"), ("S2", "not available", "not available"), ("F2", "not available", "not available"),
+    ]
+    # Nothing says which channel an unlabeled row for an unknown sample means.
+    before = await study.table()
+    after = await study.load("u.sdrf.tsv", ["source name", FILE, DOSE, "comment[batch]"], ["S9", "plex.raw", "z", "b9"])
+    assert after["rows"] == before["rows"]
+    assert free in cells(after)
+
+
+async def test_sample_named_like_its_run_keeps_its_channel(client: AsyncClient) -> None:
+    study = await Study.create(client, "Named like the run")
+    experiment = await study.experiment("One")
+    first, second = await study.run(experiment, "a.raw"), await study.run(experiment, "b.raw")
+    await study.load("s.sdrf.tsv", ["source name", LABEL, FILE], ["a", "TMT126", "a.raw"], ["x", "TMT127N", "a.raw"])
+    table = await study.table()
+    change(table, 2, LABEL, "TMT126")
+    added = [*table["rows"][2]["values"]]
+    added[table["columns"].index("source name")], added[table["columns"].index(LABEL)] = "y", "TMT127N"
+    table["rows"].append({"values": added, "run_id": second, "sample_id": None})
+    table = await study.save(table)
+    label = table["columns"].index(LABEL)
+    assert [(row["run_id"], row["values"][0], row["values"][label]) for row in table["rows"]] == [
+        (first, "a", "TMT126"), (first, "x", "TMT127N"), (second, "b", "TMT126"), (second, "y", "TMT127N"),
+    ]
+    # An added row that repeats a channel is refused instead of dropped.
+    added[0], added[label] = "y", ""
+    rows = [*table["rows"], {"values": added, "run_id": second, "sample_id": None}]
+    response = await client.put(study.path, json={"columns": table["columns"], "rows": [
+        {key: row[key] for key in ("values", "run_id", "sample_id")} for row in rows
+    ]})
+    assert response.status_code == 422, response.text
+
+
+async def test_enzyme_stays_when_the_sample_changes_and_an_assay_can_be_renamed(client: AsyncClient) -> None:
+    study = await Study.create(client, "Enzyme")
+    experiment = await study.experiment("One")
+    enzyme = "comment[cleavage agent details]"
+    run_id, _ = await make_sample(client, experiment, "a", "a.raw", "S1", cleavage_agent="Trypsin")
+    found = cells(await study.load("s.sdrf.tsv", ["source name", FILE, enzyme, "assay name"], ["S2", "a.raw", "Trypsin", "r1"]))[run_id]
+    assert (found["source name"], found[enzyme], found["assay name"]) == ("S2", "Trypsin", "r1")
+    table = await study.table()
+    change(table, 0, "assay name", "a")
+    assert cells(await study.save(table))[run_id]["assay name"] == "a"

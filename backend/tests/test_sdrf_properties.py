@@ -8,7 +8,7 @@ from sqlalchemy import select
 from spectarr.database import SessionLocal
 from spectarr.models import Artifact, Experiment, Project, Run, RunSample, Sample
 from spectarr.run_facts import refresh_run_facts
-from spectarr.sdrf_table import build_table, import_rows, is_blank, is_sample_column, link_given, load_runs, run_given, sample_given, save_table
+from spectarr.sdrf_table import build_table, group_cells, import_rows, is_blank, is_sample_column, link_given, load_runs, match_rows, run_given, sample_given, save_table
 
 ORGANISMS = ["homo sapiens", "mus musculus", "not available", ""]
 LABELS = ["TMT126", "TMT127N", "TMT128N", "TMT129N"]
@@ -139,3 +139,16 @@ async def test_import_changes_only_what_the_file_describes(study, seed, keep):
                 assert after[(run_id, label)][0] == about_run, f"channel without a row, step {step}"
             elif keep and label in after:
                 assert after[(run_id, label)][0].items() >= about_run.items(), f"existing values, step {step}"
+        if not labeled or keep:
+            continue
+        cells = [group_cells(columns, row) for row in rows]
+        for row, target in zip(cells, match_rows(runs, cells), strict=True):
+            if target is None:
+                continue
+            label = row["comment[label]"][0]
+            mixed = {item for name, item in described if name == names[target.id]}
+            assert (target.id, label) in after, f"row without a channel, step {step}"
+            if len(mixed) == 1 and (target.id, label) not in before:
+                own = {column: values for column, values in row.items() if column.startswith("factor value[") and not is_blank(values)}
+                found = {column: values for column, values in after[(target.id, label)][0].items() if column.startswith("factor value[")}
+                assert (target.id, None) in before or found == own, f"value of another sample, step {step}"
