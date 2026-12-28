@@ -2,7 +2,7 @@
 
 All notable changes to Spectarr will be documented in this file. Releases follow Semantic Versioning.
 
-## 0.9.0 - Unreleased
+## 0.9.0 - 2026-12-27
 
 - Give each run its own description in three layers: what you or an agent set, the rows of its dataset's SDRF file, and what the original file says. The layers never overwrite each other, and the run page shows the source of each value.
 - Give runs a dataset ID. Spectarr gets the title and SDRF files of a PRIDE dataset on its own and matches rows to runs by file name. The new Datasets page shows which SDRF file is used and lets you choose or upload another.
