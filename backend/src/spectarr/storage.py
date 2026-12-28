@@ -10,6 +10,8 @@ from pathlib import Path
 from typing import BinaryIO, Protocol
 from uuid import uuid4
 
+from .sciex import require_sciex_source, sciex_files
+
 
 @dataclass(frozen=True)
 class StoredObject:
@@ -88,10 +90,29 @@ class LocalArtifactStorage:
             raise ValueError("Source must be a regular file or directory")
         if source.is_dir():
             return self._ingest_directory(source, link=link)
+        if source.suffix.lower() == ".wiff":
+            return self._ingest_sciex_run(source)
         if link:
             return self._ingest_linked_file(source)
         with source.open("rb") as handle:
             return self.ingest_stream(handle)
+
+    def _ingest_sciex_run(self, source: Path) -> StoredObject:
+        """Store a .wiff file and its companions as one folder."""
+        require_sciex_source(source)
+        files = sciex_files(source)
+        before = [source_signature(path) for path in files]
+        folder = Path(tempfile.mkdtemp(dir=self.staging))
+        try:
+            run = folder / source.name
+            run.mkdir()
+            for path in files:
+                shutil.copy2(path, run / path.name)
+            if [source_signature(path) for path in files] != before:
+                raise ValueError("The file changed while it was being imported")
+            return self._ingest_directory(run, link=True)
+        finally:
+            shutil.rmtree(folder)
 
     def _ingest_linked_file(self, source: Path) -> StoredObject:
         before = source_signature(source)

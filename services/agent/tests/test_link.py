@@ -33,7 +33,7 @@ class LinkTests(unittest.TestCase):
     def run_entry(self, run: str, experiment: str, name: str) -> dict:
         stem, suffix = name.split(".")
         artifact = {
-            "role": "source", "original_filename": name, "is_directory": suffix == "d",
+            "role": "source", "original_filename": name, "is_directory": suffix in {"d", "wiff"}, "format": suffix.upper(),
             "library_path": f"lab__p1/raw/{stem}__unassigned__{run}.{suffix}",
         }
         return {"id": run, "name": stem, "experiment_id": experiment, "artifacts": [artifact, {"role": "derived"}]}
@@ -82,6 +82,16 @@ class LinkTests(unittest.TestCase):
         self.assertEqual(os.readlink(self.directory / "A.d"), str(self.target("r1")))
         self.assertEqual((self.directory / "A.d" / "analysis.tdf").read_bytes(), b"spectra")
         self.assertEqual(self.link()[1], {"A.d": "unchanged", "B.raw": "unchanged", "C.raw": "linked"})
+
+    def test_a_sciex_run_is_linked_as_its_files_side_by_side(self) -> None:
+        self.runs = [self.run_entry("r4", "e1", "S.wiff")]
+        self.target("r4").mkdir()
+        for name in ("S.wiff", "S.wiff.scan"):
+            (self.target("r4") / name).write_text(name)
+        self.publish()
+        self.assertEqual(self.link()[1], {"S.wiff": "linked", "S.wiff.scan": "linked"})
+        self.assertEqual((self.directory / "S.wiff.scan").read_text(), "S.wiff.scan")
+        self.assertEqual(set(self.link()[1].values()), {"unchanged"})
 
     def test_library_is_remembered_without_losing_the_login(self) -> None:
         transfer.save_settings(url="https://spectarr.example", token="secret")

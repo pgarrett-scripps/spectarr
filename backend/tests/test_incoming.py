@@ -10,6 +10,7 @@ from sqlalchemy import func, select
 from spectarr.config import Settings, get_settings
 from spectarr.database import SessionLocal
 from spectarr.models import Artifact, Run
+from spectarr.sdrf import source_files
 from spectarr.storage import LocalArtifactStorage
 
 URL = "/api/v1/incoming/import"
@@ -91,6 +92,47 @@ async def test_import_succeeds_when_the_incoming_copy_cannot_be_removed(client, 
     second = await client.post(URL, json=payload, headers=headers)
     assert first.status_code == second.status_code == 201, first.text
     assert first.json()["id"] == second.json()["id"]
+
+
+def sciex_folder(incoming, *names: str):
+    folder = incoming / str(uuid4()) / "Run 1.wiff"
+    folder.mkdir(parents=True)
+    for name in names:
+        (folder / name).write_bytes(name.encode() + uuid4().bytes)
+    return folder
+
+
+@pytest.mark.anyio
+async def test_sciex_files_become_one_run(client, hierarchy, incoming):
+    folder = sciex_folder(incoming, "Run 1.wiff", "Run 1.wiff.scan")
+    response = await client.post(URL, json=body(folder, incoming, hierarchy, expected_files=2))
+    assert response.status_code == 201, response.text
+    artifact = response.json()
+    assert (artifact["format"], artifact["original_filename"]) == ("WIFF", "Run 1.wiff")
+    stored = get_settings().storage_root / "library" / artifact["library_path"]
+    assert sorted(path.name for path in stored.iterdir()) == ["Run 1.wiff", "Run 1.wiff.scan"]
+    with SessionLocal() as session:
+        run = session.get(Run, artifact["run_id"])
+        assert run.name == "Run 1"
+        assert source_files(run) == ["Run 1.wiff", "Run 1.wiff.scan"]
+
+
+@pytest.mark.anyio
+async def test_parts_of_a_sciex_run_are_refused(client, hierarchy, incoming):
+    folder = sciex_folder(incoming, "Run 1.wiff")
+    loose = place(incoming, "Run 2.wiff")
+    (loose.parent / "Run 2.wiff.scan").write_bytes(b"scan")
+    scan = place(incoming, "Run 3.wiff.scan")
+    for path, message in ((folder, "needs Run 1.wiff.scan"), (loose, "in a folder named"), (scan, "part of a SCIEX run")):
+        response = await client.post(URL, json=body(path, incoming, hierarchy))
+        assert response.status_code == 422
+        assert message in response.json()["detail"]
+        assert path.exists()
+    upload = await client.post(
+        f"/api/v1/runs/{hierarchy['run_id']}/artifacts/upload", files={"file": ("Run 4.wiff", b"x")}, data={"role": "source"}
+    )
+    assert upload.status_code == 422
+    assert "needs Run 4.wiff.scan" in upload.json()["detail"]
 
 
 @pytest.mark.anyio

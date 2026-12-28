@@ -27,6 +27,7 @@ from .models import (
     SdrfDocument,
     SdrfRow,
 )
+from .sciex import is_sciex_run
 from .storage import LocalArtifactStorage
 
 
@@ -179,24 +180,14 @@ def replace_document(
 
 def generate_document(session: Session, project: Project) -> SdrfDocument:
     runs = [run for experiment in project.experiments for run in experiment.runs]
-    max_associated = max(
-        (
-            max(0, len([artifact for artifact in run.artifacts if is_ready_source(artifact)]) - 1)
-            for run in runs
-        ),
-        default=0,
-    )
+    max_associated = max((len(source_files(run)) - 1 for run in runs), default=0)
     columns = list(REQUIRED_COLUMNS)
     for _ in range(max_associated):
         columns.append("comment[associated data file]")
     columns.append("comment[sdrf annotation tool]")
     rows: list[list[str]] = []
     for run in sorted(runs, key=lambda item: (item.experiment.name.casefold(), item.name.casefold(), item.id)):
-        sources = sorted(
-            [artifact for artifact in run.artifacts if is_ready_source(artifact)],
-            key=lambda artifact: source_priority(artifact.original_filename),
-        )
-        primary = sources[0] if sources else None
+        files = source_files(run)
         associations = run.sample_links
         if not associations and run.sample:
             associations = [
@@ -234,19 +225,13 @@ def generate_document(session: Session, project: Project) -> SdrfDocument:
                 "comment[technical replicate]": run_value(
                     run, "comment[technical replicate]", "technical_replicate", default="1"
                 ),
-                "comment[data file]": submission_filename(primary) if primary else "not available",
+                "comment[data file]": files[0] if files else "not available",
                 "comment[sdrf version]": SDRF_VERSION,
                 "comment[sdrf template]": BASE_TEMPLATE,
                 "comment[sdrf annotation tool]": f"Spectarr v{__version__}",
             }
             row = [values.get(column, "not available") for column in REQUIRED_COLUMNS]
-            associated_sources = sources[1:]
-            row.extend(
-                submission_filename(associated_sources[index])
-                if index < len(associated_sources)
-                else "not applicable"
-                for index in range(max_associated)
-            )
+            row.extend([*files[1:], *["not applicable"] * (max_associated - len(files[1:]))])
             row.append(values["comment[sdrf annotation tool]"])
             rows.append(row)
     return replace_document(
@@ -540,7 +525,8 @@ def build_submission_zip(project: Project, storage: LocalArtifactStorage) -> Pat
                 for child in sorted(payload.rglob("*")):
                     if child.is_file():
                         relative = child.relative_to(payload).as_posix()
-                        archive_name = f"files/{filename}/{relative}"
+                        # A SCIEX run goes to a repository as separate files.
+                        archive_name = f"files/{relative}" if filename == artifact.original_filename and is_sciex_run(artifact) else f"files/{filename}/{relative}"
                         archive.write(child, archive_name)
                         file_record = next(
                             (
@@ -609,9 +595,25 @@ def source_priority(filename: str) -> tuple[int, str]:
     return (1 if sidecar else 0, lower)
 
 
+def source_files(run: Run) -> list[str]:
+    """Name every original file of a run, with the file that software opens first."""
+    names: list[str] = []
+    sources = [artifact for artifact in run.artifacts if is_ready_source(artifact)]
+    for artifact in sorted(sources, key=lambda item: source_priority(item.original_filename)):
+        names.append(submission_filename(artifact))
+        if is_sciex_run(artifact):
+            names.extend(
+                item["path"] for item in artifact.bundle_manifest["files"]
+                if item["path"].casefold() != artifact.original_filename.casefold()
+            )
+    return names
+
+
 def submission_filename(artifact: Artifact | None) -> str:
     if artifact is None:
         return "not available"
+    if is_sciex_run(artifact):
+        return artifact.original_filename
     return Path(artifact.library_path).name if artifact.library_path else Path(artifact.original_filename).name
 
 

@@ -56,6 +56,20 @@ def test_bundle_identity_preserves_source_directory_name(tmp_path: Path) -> None
     assert storage.ingest_path(first).sha256 != storage.ingest_path(second).sha256
 
 
+def test_sciex_files_beside_each_other_are_stored_together(tmp_path: Path) -> None:
+    storage = LocalArtifactStorage(tmp_path / "storage")
+    run = tmp_path / "Run.wiff"
+    run.write_bytes(b"run")
+    with pytest.raises(ValueError, match="needs Run.wiff.scan"):
+        storage.ingest_path(run)
+    for name in ("Run.wiff.scan", "Run.wiff2", "Run2.wiff.scan", "notes.txt"):
+        (tmp_path / name).write_text(name)
+    stored = storage.ingest_path(run)
+    assert [item["path"] for item in stored.manifest["files"]] == ["Run.wiff", "Run.wiff.scan", "Run.wiff2"]
+    assert run.stat().st_nlink == 1
+    assert list(storage.staging.iterdir()) == []
+
+
 def test_bundle_rejects_symbolic_links(tmp_path: Path) -> None:
     storage = LocalArtifactStorage(tmp_path / "storage")
     bundle = tmp_path / "linked.d"

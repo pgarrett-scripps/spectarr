@@ -1,8 +1,8 @@
-# Spectarr 0.7.1
+# Spectarr 0.7.2
 
-Spectarr 0.7.1 fixes `spectarr push` for vendor folders that contain read-only folders. The files were imported, but the push reported a server error. It also refuses to send a SCIEX `.wiff` file without its `.wiff.scan` file, which 0.7.0 left out without a message. Update the `spectarr` command on each computer as well as the server.
+Spectarr 0.7.2 stores a SCIEX run as one run. The `.wiff` file and its `.wiff.scan` file now stay together, so SCIEX data can be viewed, converted and fetched back. Before, each file became its own run and neither could be opened. SCIEX runs imported by an older version have to be imported again. Update the `spectarr` command on each computer as well as the server.
 
-The new `spectarr link` command fills a folder with links to a project's original files in a mounted library, so scripts can use them without a copy. A newly imported file now appears in `spectarr-project.json` right away instead of after the next import.
+Version 0.7.1 added `spectarr link`, which fills a folder with links to a project's original files in a mounted library, so scripts can use them without a copy. It also fixed `spectarr push` for vendor folders that contain read-only folders.
 
 Version 0.7.0 added direct transfer for large files:
 
@@ -21,4 +21,4 @@ When updating from 0.6.1 or older, every mzML file is indexed again in the backg
 
 ## Operational limits
 
-The limits in the 0.5.0 release notes still apply. Vendor reading was tested on real Thermo RAW files only. When two people edit the same project's sample table, the last save wins.
+The limits in the 0.5.0 release notes still apply. Vendor reading was tested on real Thermo RAW, Bruker timsTOF and SCIEX `.wiff` files. When two people edit the same project's sample table, the last save wins.

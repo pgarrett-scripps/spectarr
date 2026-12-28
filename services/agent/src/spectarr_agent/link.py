@@ -60,6 +60,14 @@ def library_path(library: Path, relative: str) -> Path:
     return library / parts
 
 
+def original_files(library: Path, item: dict) -> list[tuple[str, Path, bool]]:
+    """Give the name, place and kind of each original. A stored SCIEX folder is several files side by side."""
+    target = library_path(library, item["library_path"])
+    if item["is_directory"] and item["format"] == "WIFF" and target.is_dir():
+        return [(path.name, path, False) for path in sorted(target.iterdir())]
+    return [(item["original_filename"], target, item["is_directory"])]
+
+
 def plan_links(library: Path, manifest: dict, experiment: str | None) -> list[dict]:
     """List the wanted links, and stop when two runs need the same name."""
     runs = manifest["runs"]
@@ -71,8 +79,7 @@ def plan_links(library: Path, manifest: dict, experiment: str | None) -> list[di
         originals = [item for item in run["artifacts"] if item["role"] == "source"]
         if not originals:
             print(f"spectarr: {run['name']} has no original file in the library", file=sys.stderr)
-        for item in originals:
-            name = item["original_filename"]
+        for name, target, is_directory in (entry for item in originals for entry in original_files(library, item)):
             if name in {"", ".", "..", RECORD} or Path(name).name != name:
                 raise TransferError(f"Run {run['id']} has an unsafe file name: {name!r}")
             if name in links:
@@ -81,8 +88,7 @@ def plan_links(library: Path, manifest: dict, experiment: str | None) -> list[di
                     "Nothing was changed. Choose one experiment with --experiment"
                 )
             links[name] = {
-                "name": name, "run_id": run["id"], "is_directory": item["is_directory"],
-                "target": library_path(library, item["library_path"]),
+                "name": name, "run_id": run["id"], "is_directory": is_directory, "target": target,
             }
     if not links:
         raise TransferError("No original files to link")

@@ -2,6 +2,12 @@
 
 All notable changes to Spectarr will be documented in this file. Releases follow Semantic Versioning.
 
+## 0.7.2 - 2026-12-27
+
+- Store a SCIEX run as one run. `spectarr push` and the instrument agent send the `.wiff` file together with its `.wiff.scan` file and other companions, so the run can be viewed, converted and indexed. Before, each file became its own run and neither could be opened.
+- `spectarr get` and `spectarr link` return the files of a SCIEX run side by side under their original names. The repository export does the same.
+- Refuse a single part of a SCIEX run in every import, with the name of the missing file.
+
 ## 0.7.1 - 2026-12-27
 
 - Add `spectarr link`, which fills a folder with links to a project's original files in a mounted library, under their original names. It can also replace local copies after comparing them with the library.

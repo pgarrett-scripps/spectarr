@@ -120,6 +120,12 @@ export function ImportRun() {
     })
   }
 
+  const addFiles = (files: File[]) => {
+    const sciex = files.filter(file => /\.wiff(2|\.scan|\.mtd)?$/i.test(file.name))
+    addSources(files.filter(file => !sciex.includes(file)).map(file => ({ file })))
+    if (sciex.length) setSourceError(`${sciex.map(file => file.name).join(', ')}: SCIEX runs have several files. Use Server folder path or spectarr push.`)
+  }
+
   const drop = (event: DragEvent<HTMLElement>) => {
     event.preventDefault()
     setDragging(false)
@@ -128,7 +134,7 @@ export function ImportRun() {
       .map(item => item.webkitGetAsEntry?.())
       .filter(entry => entry?.isDirectory)
       .map(entry => entry!.name))
-    addSources(files.filter(file => !folders.has(file.name)).map(file => ({ file })))
+    addFiles(files.filter(file => !folders.has(file.name)))
     if (folders.size) setSourceError(`${[...folders].join(', ')}: folders cannot be uploaded. Use Server folder path.`)
   }
 
@@ -234,7 +240,7 @@ export function ImportRun() {
               onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragging(false) }}
               onDrop={drop}>
               <input name="sourceFiles" className="sr-only" type="file" multiple aria-label="Source files" onChange={event => {
-                addSources(Array.from(event.target.files ?? []).map(file => ({ file })))
+                addFiles(Array.from(event.target.files ?? []))
                 event.target.value = ''
               }} />
               <Upload size={items.length ? 18 : 26} aria-hidden="true" />

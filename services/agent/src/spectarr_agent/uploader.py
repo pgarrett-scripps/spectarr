@@ -105,7 +105,9 @@ class ResumableUploader:
         }
         for record in item.manifest.get("files", []):
             relative = str(record["path"])
-            path = safe_bundle_file(item.source_path, relative)
+            # The files of a SCIEX run lie beside each other, not in a folder of their own.
+            root = item.source_path if item.source_path.is_dir() else item.source_path.parent
+            path = safe_bundle_file(root, relative)
             expected_size = int(record["size"])
             offset = offsets.get(relative, 0)
             if path.stat().st_size != expected_size:

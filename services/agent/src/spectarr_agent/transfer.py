@@ -23,13 +23,10 @@ from uuid import NAMESPACE_URL, uuid5
 from . import __version__
 from .api import ApiError, SpectarrAgentApi
 from .config import DEFAULT_FILE_SUFFIXES, AgentConfig
-from .discovery import AcquisitionScanner, Candidate, Snapshot
+from .discovery import AcquisitionScanner, Candidate, Snapshot, bundle_files, sciex_run
 
 TRANSFER_ATTEMPTS = 6
 IMPORT_WAIT_SECONDS = 6 * 3600
-# SCIEX keeps the spectra in files beside the .wiff file.
-SCIEX_SUFFIXES = {".wiff", ".wiff2"}
-SCIEX_FILES = (".wiff", ".wiff2", ".wiff.scan", ".wiff.mtd", ".timeseries.data")
 COMPRESSED_SUFFIXES = (".mzml.gz", ".mgf.gz", ".ms2.gz")
 # rsync exit codes that a later attempt can fix: network, timeout, partial transfer.
 RETRY_CODES = {10, 11, 12, 23, 24, 30, 35, 255}
@@ -152,8 +149,9 @@ def find_acquisitions(paths: list[Path]) -> tuple[AcquisitionScanner, list[Candi
         if not path.exists():
             raise TransferError(f"Not found: {path}")
         if path.is_file():
-            resolved = path.resolve()
-            found[resolved] = Candidate(resolved, "file", "")
+            resolved = sciex_run(path.resolve())
+            is_sciex = resolved.suffix.lower() == ".wiff"
+            found[resolved] = Candidate(resolved, "bundle", "WIFF") if is_sciex else Candidate(resolved, "file", "")
             continue
         # A resolved root lets people name a link to a folder. Links inside it are not followed.
         scanner.config = replace(scanner.config, watch_paths=(path.resolve(),))
@@ -222,29 +220,21 @@ def push_one(client: Client, target: str, experiment: dict, item: Candidate, sna
     if artifact is not None:
         return artifact
     separator = "" if target.endswith((":", "/")) else "/"
+    sources, folder = [item.path], key
+    if item.format == "WIFF":
+        # The files of a SCIEX run travel in a folder with the name of the run.
+        sources, folder = [path for _, path in bundle_files(item.path)], f"{key}/{name}"
     # Each push has its own folder, so a partial file there cannot mix with another transfer.
     # Vendor software can leave read-only folders, which the server could not empty after the import.
-    run_rsync(["--partial", "--mkpath", "--chmod=u+w", "--", str(item.path), f"{target}{separator}{key}/"], quiet=quiet)
+    run_rsync(["--partial", "--mkpath", "--chmod=u+w", "--", *map(str, sources), f"{target}{separator}{folder}/"], quiet=quiet)
     artifact = request_import(client, payload, key)
     if artifact is None:
         raise TransferError("The file did not arrive completely. It may have changed while it was sent")
     return artifact
 
 
-def missing_companions(path: Path, sent: set[Path]) -> list[str]:
-    """Name the files that belong to a SCIEX run but are not part of this push."""
-    if path.suffix.lower() not in SCIEX_SUFFIXES:
-        return []
-    names = {f"{path.stem}{suffix}".casefold() for suffix in SCIEX_FILES}
-    return sorted(
-        item.name for item in path.parent.iterdir()
-        if item.name.casefold() in names and item.resolve() not in sent
-    )
-
-
 def push(client: Client, arguments: argparse.Namespace) -> int:
     scanner, items = find_acquisitions(arguments.paths)
-    sent = {item.path for item in items}
     target = client.get("incoming").get("rsync_incoming")
     if not target:
         raise TransferError("This server has no direct transfer set up (SPECTARR_RSYNC_INCOMING)")
@@ -254,9 +244,6 @@ def push(client: Client, arguments: argparse.Namespace) -> int:
         result: dict[str, Any] = {"file": str(item.path)}
         print(f"[{number}/{len(items)}] {item.path.name}", file=sys.stderr)
         try:
-            missing = missing_companions(item.path, sent)
-            if missing:
-                raise TransferError(f"Not sent: this SCIEX run also needs {', '.join(missing)}. Name those files too")
             snapshot = scanner.snapshot(item)
             if snapshot.blocked:
                 raise TransferError(snapshot.reason or "The file is still being written")
@@ -310,10 +297,14 @@ def get(client: Client, arguments: argparse.Namespace) -> int:
             source = client.get(f"artifacts/{artifact['id']}/access").get("rsync_source")
             if not source:
                 raise TransferError("This file is not in the library, or the server has no direct transfer set up")
+            name = source.rsplit("/", 1)[-1]
+            if artifact["format"] == "WIFF" and artifact["bundle_manifest"]:
+                # A SCIEX run is stored as a folder. Its files keep their names and only work side by side.
+                source, name = f"{source}/", artifact["original_filename"]
             # The trailing slash makes rsync write into the folder and never replace it.
             # Library files are read-only. The fetched copy belongs to the user.
             run_rsync(["--partial-dir=.rsync-partial", "--chmod=u+w", "--", source, f"{arguments.output.resolve()}{os.sep}"], quiet=arguments.quiet)
-            result.update(file=str(arguments.output.resolve() / source.rsplit("/", 1)[-1]), sha256=artifact["sha256"])
+            result.update(file=str(arguments.output.resolve() / name), sha256=artifact["sha256"])
         except (ApiError, TransferError, OSError) as error:
             failed += 1
             result["error"] = str(error)

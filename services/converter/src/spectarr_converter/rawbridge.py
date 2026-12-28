@@ -165,7 +165,8 @@ class RawbridgeRunner:
                 target.mkdir(mode=0o700)
                 for name in files:
                     RawbridgeRunner._link_or_copy(Path(directory) / name, target / name)
-            return staged
+            # A SCIEX run is stored as a folder that holds its .wiff file and the companions.
+            return next((item for item in staged.iterdir() if item.suffix.lower() == ".wiff" and item.is_file()), staged)
         if scientific_name.lower().endswith(".mgf.gz"):
             # rawbridge opens gzipped mzML and mzXML itself, but not gzipped MGF.
             inputs.mkdir(mode=0o700)

@@ -48,6 +48,7 @@ from .models import (
     SdrfRow,
     SpectrumCatalog,
 )
+from .sciex import require_sciex_run, require_sciex_source
 from .schemas import (
     AnnotationCreate,
     AnnotationRead,
@@ -1608,6 +1609,11 @@ def upload_artifact(
     if file.size is not None and file.size > settings.max_upload_bytes:
         raise HTTPException(status.HTTP_413_CONTENT_TOO_LARGE, "Upload exceeds configured size limit")
     validate_derivation_links(session, run_id, parent_artifact_id, recipe_id)
+    if role == ArtifactRole.SOURCE:
+        try:
+            require_sciex_run(file.filename or "", None)
+        except ValueError as error:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(error)) from error
     stored = storage.ingest_stream(file.file)
     if expected_sha256 and not secrets.compare_digest(stored.sha256, expected_sha256.lower()):
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Uploaded artifact checksum does not match")
@@ -1652,6 +1658,8 @@ def import_artifact(
     source = require_allowed_import_path(payload.source_path, settings)
     validate_derivation_links(session, run_id, payload.parent_artifact_id, payload.recipe_id)
     try:
+        if payload.role == ArtifactRole.SOURCE:
+            require_sciex_source(source)
         stored = storage.ingest_path(source)
     except (OSError, ValueError) as error:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(error)) from error

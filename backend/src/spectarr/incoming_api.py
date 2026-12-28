@@ -25,6 +25,7 @@ from .auth import require_visible
 from .locking import file_lock
 from .models import Artifact, ArtifactRole, Experiment
 from .schemas import ArtifactRead, RunCreate
+from .sciex import require_sciex_source
 from .storage import LocalArtifactStorage, source_signature
 
 router = APIRouter()
@@ -89,7 +90,13 @@ def import_incoming(
                 return existing
             session.commit()
             require_complete(source, payload)
+            if source.is_file() and source.suffix.lower() == ".wiff":
+                raise HTTPException(
+                    status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    f"Put {source.name} and {source.name}.scan in a folder named {source.name}, and import that folder",
+                )
             try:
+                require_sciex_source(source)
                 stored = storage.ingest_path(source, link=True)
             except (OSError, ValueError) as error:
                 raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(error)) from error
