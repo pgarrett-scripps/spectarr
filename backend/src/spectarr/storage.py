@@ -187,9 +187,12 @@ class LocalArtifactStorage:
         return self._materialize_file(source, destination)
 
     def write_library_json(self, key: str, payload: dict) -> Path:
+        encoded = json.dumps(payload, indent=2, sort_keys=True, ensure_ascii=False).encode() + b"\n"
+        return self.write_library_bytes(key, encoded)
+
+    def write_library_bytes(self, key: str, encoded: bytes) -> Path:
         destination = self.resolve_library(key)
         destination.parent.mkdir(parents=True, exist_ok=True)
-        encoded = json.dumps(payload, indent=2, sort_keys=True, ensure_ascii=False).encode() + b"\n"
         temporary_path: Path | None = None
         try:
             with tempfile.NamedTemporaryFile(dir=destination.parent, delete=False) as temporary:

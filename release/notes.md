@@ -3,7 +3,8 @@
 Spectarr 0.8.0 reads the instrument, the acquisition date and the method (DDA, DIA or PRM) from each original file, and makes them searchable.
 
 - **Search** covers instrument, method, organism, tissue, disease and label, besides names and files. Every word must match.
-- **SDRF tables** get these values in the standard columns. Values that you entered or imported are never replaced.
+- **SDRF tables** are always current. Every project has one, and uploads, moves and edits show up in it right away. Values read from files go into the standard columns and never replace values that you entered or imported.
+- **Several SDRF files** can be imported into one project, one per dataset. Each fills in only the runs whose file names match, and rows without a file wait until it arrives.
 - **`spectarr find`** searches the library from the command line, and the MCP tool `search_runs` takes the same filters.
 
 Some files do not state every value. Spectarr leaves those empty and never guesses. The date is the one the instrument showed when the run started.
@@ -25,7 +26,7 @@ Setup is described in `file-transfer.md`. The full list is in the changelog.
 
 Back up and verify the installation before updating. When updating from 0.6.2 or older, `compose.yaml` has two new optional settings, `SPECTARR_RSYNC_INCOMING` and `SPECTARR_RSYNC_LIBRARY`. Replace the old `compose.yaml` to use them.
 
-The database gets two new columns at the first start. Existing runs are then read in the background, which takes a few seconds per file.
+The database changes at the first start. Existing SDRF tables move into the runs and samples they describe, and their validation has to be run again. Existing runs are then read in the background, which takes a few seconds per file.
 
 When updating from 0.6.1 or older, every mzML file is indexed again in the background, one at a time. A file's scan list is unavailable until its turn. A test library with 312 mzML files (102 GB) takes about 7 hours.
 

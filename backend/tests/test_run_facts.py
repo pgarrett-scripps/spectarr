@@ -58,8 +58,8 @@ async def test_file_values_fill_gaps_and_given_values_win(client: AsyncClient, h
     run_id, project = hierarchy["run_id"], f"/api/v1/projects/{hierarchy['project_id']}"
     artifact_id = await add_source(client, run_id, "hela-01.raw")
     assert [item["id"] for item in (await client.get("/api/v1/acquisition-queue")).json()] == [artifact_id]
-    # An SDRF table made before the file was read has gaps.
-    table = (await client.post(f"{project}/sdrf/generate")).json()
+    # The table has gaps until the file is read.
+    table = (await client.get(f"{project}/sdrf")).json()
     instrument = table["columns"].index("comment[instrument]")
     method = table["columns"].index("comment[proteomics data acquisition method]")
     assert table["rows"][0]["values"][instrument] == "not available"
@@ -88,8 +88,8 @@ async def test_file_values_fill_gaps_and_given_values_win(client: AsyncClient, h
     assert edited.status_code == 200, edited.text
     await client.put(f"/api/v1/artifacts/{artifact_id}/acquisition", json={"instrument": "Orbitrap Astral"})
     assert (await client.get(f"/api/v1/runs/{run_id}")).json()["instrument"] == "Orbitrap Astral Zoom"
-    regenerated = (await client.post(f"{project}/sdrf/generate")).json()
-    values = dict(zip(regenerated["columns"], regenerated["rows"][0]["values"], strict=True))
+    table = (await client.get(f"{project}/sdrf")).json()
+    values = dict(zip(table["columns"], table["rows"][0]["values"], strict=True))
     assert values["comment[instrument]"] == "NT=Orbitrap Astral Zoom;AC=MS:1003442"
     assert values["comment[acquisition date]"] == "2026-05-04T23:10:00"
 

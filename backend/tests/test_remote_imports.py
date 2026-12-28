@@ -380,8 +380,8 @@ def sdrf_repository(repository, monkeypatch):
 @pytest.mark.anyio
 async def test_sdrf_parallel_import_appends_preserves_labels_and_recovers(client, hierarchy, sdrf_repository):
     from concurrent.futures import ThreadPoolExecutor
-    from spectarr.models import SdrfDocument
-    existing = (await client.post(f'/api/v1/projects/{hierarchy["project_id"]}/sdrf/generate')).json()
+    table_url = f'/api/v1/projects/{hierarchy["project_id"]}/sdrf'
+    existing = (await client.get(table_url)).json()
     preview = await client.get('/api/v1/repositories/pride/sdrf?accession=PXD000001&file_id=sdrf-1')
     assert preview.status_code == 200, preview.text
     plan = preview.json()
@@ -397,13 +397,10 @@ async def test_sdrf_parallel_import_appends_preserves_labels_and_recovers(client
     imports = [row(item['id']) for item in created.json()]
     assert [item.state for item in imports] == ['succeeded', 'succeeded'], [item.error for item in imports]
     with SessionLocal() as session:
-        document = session.scalar(select(SdrfDocument).where(SdrfDocument.project_id == hierarchy['project_id']))
-        assert len(document.rows) == len(existing['rows']) + 3
-        assert document.rows[0].values[:len(existing['columns'])] == existing['rows'][0]['values']
         first = session.get(Artifact, next(item.artifact_id for item in imports if item.file_id == 'file-1'))
         assert [(link.sample.name, link.label) for link in first.run.sample_links] == [('control', 'TMT126'), ('treated', 'TMT127N')]
         assert first.metadata_json['sdrf_import']['source_rows'] == [2, 3]
-        assert first.run.sample_id is None
+        assert first.run.sample_id == first.run.sample_links[0].sample_id
         assert first.run.sample_links[1].metadata_json['factor value[treatment]'] == 'drug'
         current = session.get(RemoteImport, imports[0].id)
         current.state = 'registering'
@@ -413,8 +410,11 @@ async def test_sdrf_parallel_import_appends_preserves_labels_and_recovers(client
     remote_worker.tick()
     assert row(imports[0].id).state == 'succeeded'
     assert len(sdrf_repository[2]) == requests_before
-    document = (await client.get(f'/api/v1/projects/{hierarchy["project_id"]}/sdrf')).json()
+    document = (await client.get(table_url)).json()
     assert len(document['rows']) == len(existing['rows']) + 3
+    unchanged = next(entry for entry in document['rows'] if entry['run_id'] == hierarchy['run_id'])
+    values = dict(zip(document['columns'], unchanged['values'], strict=True))
+    assert [values[column] for column in existing['columns']] == existing['rows'][0]['values']
 
 
 @pytest.mark.anyio
@@ -427,8 +427,7 @@ async def test_sdrf_preview_hash_and_subset_enforced(client, hierarchy, sdrf_rep
     result = row(imported.json()[0]['id'])
     assert result.state == 'succeeded', result.error
     doc = (await client.get(f'/api/v1/projects/{hierarchy["project_id"]}/sdrf')).json()
-    assert len(doc['rows']) == 2
-    assert all(entry['run_id'] == result.run_id for entry in doc['rows'])
+    assert len([entry for entry in doc['rows'] if entry['run_id'] == result.run_id]) == 2
     assert (await client.get('/api/v1/repositories/pride/sdrf?accession=PXD000001&file_id=file-1')).status_code == 422
 
 

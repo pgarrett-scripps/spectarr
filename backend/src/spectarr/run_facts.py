@@ -36,6 +36,8 @@ def run_value(run: Run, *keys: str, default: str = "not available") -> str:
     for key in keys:
         for source in (sdrf, run.metadata_json):
             value = source.get(key)
+            if isinstance(value, list):
+                value = value[0] if value else None
             if value not in (None, "", "not available"):
                 return str(value)
     return default

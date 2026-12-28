@@ -7,20 +7,21 @@ import { ProjectMetadata } from './ProjectMetadata'
 
 vi.mock('../api/client', async importOriginal => ({ ...await importOriginal<typeof import('../api/client')>(), api: {
   project: vi.fn(), sdrfTemplates: vi.fn(), submissionPreview: vi.fn(), projectSdrf: vi.fn(), saveProjectSdrf: vi.fn(), validateProjectSdrf: vi.fn(), downloadProjectSdrf: vi.fn(),
-  updateProject: vi.fn(), generateProjectSdrf: vi.fn(), importProjectSdrf: vi.fn()
+  updateProject: vi.fn(), importProjectSdrf: vi.fn(), deleteSdrfImport: vi.fn(), experiments: vi.fn()
 } }))
 vi.mock('../auth/AuthContext', () => ({ useAuth: () => ({ user: { role: 'admin' } }) }))
 const document: SdrfDocument = {
-  id: 'sdrf', projectId: 'p', specificationVersion: '1', templates: [], revision: 1, status: 'draft', createdAt: '', updatedAt: '',
+  projectId: 'p', templates: [], status: 'draft', filename: 'project.sdrf.tsv', imports: [],
   columns: ['source name', 'characteristics[organism]', 'comment[data file]'],
   rows: [{ position: 0, runId: 'run', values: ['sample', 'human', 'run.raw'] }]
 }
 beforeEach(() => {
   vi.mocked(api.project).mockResolvedValue({ id: 'p', name: 'Project', runCount: 1, sizeBytes: 0, updatedAt: '', metadata: {} })
   vi.mocked(api.sdrfTemplates).mockResolvedValue([])
+  vi.mocked(api.experiments).mockResolvedValue([])
   vi.mocked(api.submissionPreview).mockResolvedValue({ projectId: 'p', sourceCount: 1, derivativeCount: 0, totalBytes: 0, sdrfStatus: 'draft', mappedRows: 1, unmappedRows: 0, ready: false })
   vi.mocked(api.projectSdrf).mockResolvedValue(structuredClone(document))
-  vi.mocked(api.saveProjectSdrf).mockImplementation(async (_, value) => ({ ...document, ...value, revision: 2 }))
+  vi.mocked(api.saveProjectSdrf).mockImplementation(async (_, value) => ({ ...document, ...value }))
   vi.mocked(api.validateProjectSdrf).mockResolvedValue({ valid: true, engine: 'validator', ontology: false, errorCount: 0, warningCount: 0, messages: [] })
 })
 afterEach(() => { cleanup()
@@ -47,7 +48,7 @@ it('saves the complete mapped document before validating edits in the focused ed
   expect(screen.getByText('Unsaved changes')).toBeInTheDocument()
   fireEvent.click(screen.getByRole('button', { name: 'Validate' }))
   await screen.findByText('SDRF validation passed')
-  expect(api.saveProjectSdrf).toHaveBeenCalledWith('p', expect.objectContaining({ rows: [{ position: 0, runId: 'run', values: ['updated sample', 'human', 'run.raw'] }] }))
+  expect(api.saveProjectSdrf).toHaveBeenCalledWith('p', expect.objectContaining({ rows: [{ position: 0, runId: 'run', values: ['updated sample', 'human', 'run.raw'] }] }), '')
   expect(vi.mocked(api.saveProjectSdrf).mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(api.validateProjectSdrf).mock.invocationCallOrder[0])
 })
 
@@ -108,37 +109,72 @@ it('leaves without asking when nothing changed', async () => {
   expect(screen.getByText('All projects')).toBeInTheDocument()
 })
 
-it('asks before replacing an existing sample table', async () => {
+it('imports several SDRF files and says what still waits', async () => {
   await setup()
-  vi.mocked(api.importProjectSdrf).mockRejectedValueOnce(new Error('Not a table')).mockResolvedValueOnce({ ...document, rows: [{ position: 0, values: ['new', 'mouse', 'new.raw'] }] })
-  const file = new File(['x'], 'samples.tsv')
+  const imported = { ...structuredClone(document), rows: [{ position: 0, runId: 'run', values: ['liver', 'mouse', 'run.raw'] }], imports: [
+    { id: 'i1', filename: 'one.sdrf.tsv', rowCount: 1, matchedRows: 1 }, { id: 'i2', filename: 'two.sdrf.tsv', rowCount: 40, matchedRows: 12 }
+  ] }
+  vi.mocked(api.importProjectSdrf).mockRejectedValueOnce(new Error('Not a table')).mockResolvedValueOnce({ document: imported, rowCount: 40, matchedRows: 12 })
+  vi.mocked(api.deleteSdrfImport).mockResolvedValue(undefined)
+  // Unsaved edits are stored first, so an import never loses them.
+  fireEvent.change(screen.getByLabelText('Row 1, source name, column 1'), { target: { value: 'edited' } })
+  const file = new File(['x'], 'two.sdrf.tsv')
   fireEvent.change(screen.getByLabelText('SDRF file'), { target: { files: [file] } })
-  expect(screen.getByRole('dialog', { name: 'Replace the sample table?' })).toHaveTextContent('The 1 row in Project will be replaced by samples.tsv.')
-  expect(api.importProjectSdrf).not.toHaveBeenCalled()
-  fireEvent.click(screen.getByRole('button', { name: 'Replace table' }))
   expect(await screen.findByText('Not a table')).toBeInTheDocument()
-  expect(screen.getByLabelText('Row 1, source name, column 1')).toHaveValue('sample')
-  fireEvent.click(screen.getByRole('button', { name: 'Replace table' }))
-  await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
-  expect(screen.getByLabelText('Row 1, source name, column 1')).toHaveValue('new')
+  expect(api.saveProjectSdrf).toHaveBeenCalledTimes(1)
+  expect(screen.getByLabelText('Row 1, source name, column 1')).toHaveValue('edited')
+  fireEvent.change(screen.getByLabelText('SDRF file'), { target: { files: [file] } })
+  expect(await screen.findByText('12 of 40 rows matched a file')).toBeInTheDocument()
+  expect(screen.getByLabelText('Row 1, source name, column 1')).toHaveValue('liver')
+  expect(screen.getByText('12 of 40 rows matched, 28 waiting for files')).toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: 'Stop waiting for the files of one.sdrf.tsv' })).not.toBeInTheDocument()
+  fireEvent.click(screen.getByRole('button', { name: 'Stop waiting for the files of two.sdrf.tsv' }))
+  await waitFor(() => expect(screen.queryByText('two.sdrf.tsv')).not.toBeInTheDocument())
+  expect(api.deleteSdrfImport).toHaveBeenCalledWith('p', 'i2')
 })
 
-it('generates the first table without asking', async () => {
-  vi.mocked(api.projectSdrf).mockRejectedValue(new ApiError(404, 'Not found'))
-  vi.mocked(api.generateProjectSdrf).mockResolvedValue(document)
+it('shows, saves and imports one experiment at a time', async () => {
+  vi.mocked(api.experiments).mockResolvedValue([{ id: 'e1', projectId: 'p', name: 'First' }, { id: 'e2', projectId: 'p', name: 'Second' }])
+  await setup()
+  fireEvent.change(await screen.findByLabelText('Experiment'), { target: { value: 'e2' } })
+  await waitFor(() => expect(api.projectSdrf).toHaveBeenLastCalledWith('p', 'e2'))
+  fireEvent.change(await screen.findByLabelText('Row 1, source name, column 1'), { target: { value: 'edited' } })
+  expect(screen.getByLabelText('Experiment')).toBeDisabled()
+  fireEvent.click(screen.getByRole('button', { name: 'Save table' }))
+  await screen.findByText('Sample table saved')
+  expect(api.saveProjectSdrf).toHaveBeenCalledWith('p', expect.anything(), 'e2')
+})
+
+it('changes every row of a sample and fills a column', async () => {
+  vi.mocked(api.projectSdrf).mockResolvedValue({ ...structuredClone(document), rows: [
+    { position: 0, runId: 'a', sampleId: 's', values: ['pool', 'human', 'a.raw'] },
+    { position: 1, runId: 'b', sampleId: 's', values: ['pool', 'human', 'b.raw'] },
+    { position: 2, runId: 'c', values: ['c', 'not available', 'c.raw'] }
+  ] })
+  await setup()
+  const organism = (row: number) => screen.getByLabelText(`Row ${row}, characteristics[organism], column 2`)
+  fireEvent.change(organism(1), { target: { value: 'mouse' } })
+  expect([1, 2, 3].map(row => (organism(row) as HTMLInputElement).value)).toEqual(['mouse', 'mouse', 'not available'])
+  fireEvent.click(screen.getByRole('button', { name: 'Fill' }))
+  fireEvent.change(screen.getByLabelText('Value'), { target: { value: 'homo sapiens' } })
+  fireEvent.submit(screen.getByLabelText('Value'))
+  expect([1, 2, 3].map(row => (organism(row) as HTMLInputElement).value)).toEqual(['homo sapiens', 'homo sapiens', 'homo sapiens'])
+  expect(screen.getByLabelText('Row 1, comment[data file], column 3')).toHaveAttribute('readonly')
+})
+
+it('has nothing to edit without runs', async () => {
+  vi.mocked(api.projectSdrf).mockResolvedValue({ ...structuredClone(document), rows: [] })
   show()
-  expect(await screen.findByText('No sample table yet')).toBeInTheDocument()
+  expect(await screen.findByText('No runs yet')).toBeInTheDocument()
   expect(screen.queryByRole('button', { name: 'Validate' })).not.toBeInTheDocument()
-  fireEvent.click(screen.getByRole('button', { name: 'Generate from runs' }))
-  expect(await screen.findByLabelText('Row 1, source name, column 1')).toHaveValue('sample')
-  expect(screen.getByText('1 row generated')).toBeInTheDocument()
+  expect(screen.getByRole('button', { name: 'Import SDRF' })).toBeEnabled()
 })
 
-it('does not offer to create a table when the existing one could not be loaded', async () => {
+it('offers a retry when the table could not be loaded', async () => {
   vi.mocked(api.projectSdrf).mockRejectedValueOnce(new ApiError(500, 'Database busy'))
   show()
   expect(await screen.findByText(/Database busy/)).toBeInTheDocument()
-  expect(screen.queryByRole('button', { name: 'Generate from runs' })).not.toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: 'Import SDRF' })).not.toBeInTheDocument()
   fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
   expect(await screen.findByLabelText('Row 1, source name, column 1')).toBeInTheDocument()
 })
@@ -162,7 +198,7 @@ it('lists validation problems, jumps to their cell and keeps the rest after a fi
 it('blocks the package download until the table is valid and saved', async () => {
   await setup()
   expect(screen.getByRole('button', { name: 'Download package' })).toBeDisabled()
-  expect(screen.getByText('Validate the sample table')).toBeInTheDocument()
+  expect(screen.getByText('Validate the table of all experiments')).toBeInTheDocument()
   vi.mocked(api.submissionPreview).mockResolvedValue({ projectId: 'p', sourceCount: 1, derivativeCount: 0, totalBytes: 0, sdrfStatus: 'valid', mappedRows: 1, unmappedRows: 0, ready: true })
   fireEvent.click(screen.getByRole('button', { name: 'Validate' }))
   await waitFor(() => expect(screen.getByRole('button', { name: 'Download package' })).toBeEnabled())

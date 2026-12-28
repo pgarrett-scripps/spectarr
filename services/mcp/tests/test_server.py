@@ -180,7 +180,6 @@ class SpectarrMcpServerTests(unittest.TestCase):
     def test_sdrf_write_tools_require_confirmation_and_call_api(self) -> None:
         api = FakeApi()
         server = SpectarrMcpServer(api, allow_writes=True)
-        server.call_tool("generate_project_sdrf", {"project_id": "project-1", "confirm": True})
         server.call_tool(
             "validate_project_sdrf",
             {"project_id": "project-1", "ontology": True, "confirm": True},
@@ -188,12 +187,11 @@ class SpectarrMcpServerTests(unittest.TestCase):
         self.assertEqual(
             api.calls,
             [
-                ("POST", "/api/v1/projects/project-1/sdrf/generate", {}),
                 ("POST", "/api/v1/projects/project-1/sdrf/validate", {"ontology": True}),
             ],
         )
         with self.assertRaises(PermissionError):
-            server.call_tool("generate_project_sdrf", {"project_id": "project-1"})
+            server.call_tool("validate_project_sdrf", {"project_id": "project-1"})
 
     def test_read_latest_extraction_resource(self) -> None:
         api = FakeApi()

@@ -255,17 +255,13 @@ describe('API client', () => {
 
   it('preserves ordered SDRF columns and connects project metadata actions', async () => {
     const document = {
-      id: 'sdrf-1',
       project_id: 'project-1',
-      specification_version: 'v1.1.0',
       templates: ['ms-proteomics v1.1.0'],
       columns: ['source name', 'comment[sdrf template]', 'comment[sdrf template]'],
-      rows: [{ position: 0, values: ['sample-1', 'ms-proteomics v1.1.0', 'human v1.1.0'] }],
+      rows: [{ position: 0, run_id: 'run-1', sample_id: 's-1', values: ['sample-1', 'ms-proteomics v1.1.0', 'human v1.1.0'] }],
       status: 'draft',
-      revision: 2,
       validation_report: {},
-      created_at: '2026-08-25T00:00:00Z',
-      updated_at: '2026-08-25T00:00:00Z'
+      imports: []
     }
     const fetchMock = vi.fn().mockImplementation((url: string) => Promise.resolve(new Response(JSON.stringify(
       url.endsWith('/validate')
@@ -277,18 +273,20 @@ describe('API client', () => {
     const normalized = await api.projectSdrf('project-1')
     expect(normalized.columns).toEqual(document.columns)
     await api.saveProjectSdrf('project-1', normalized)
-    await api.generateProjectSdrf('project-1')
+    await api.projectSdrf('project-1', 'experiment-1')
     await api.validateProjectSdrf('project-1', false)
+    await api.downloadRunsSdrf(['run-1'])
 
     expect(fetchMock.mock.calls.map(([url, init]) => [url, init?.method])).toEqual([
       ['/api/v1/projects/project-1/sdrf', undefined],
       ['/api/v1/projects/project-1/sdrf', 'PUT'],
-      ['/api/v1/projects/project-1/sdrf/generate', 'POST'],
-      ['/api/v1/projects/project-1/sdrf/validate', 'POST']
+      ['/api/v1/projects/project-1/sdrf?experiment_id=experiment-1', undefined],
+      ['/api/v1/projects/project-1/sdrf/validate', 'POST'],
+      ['/api/v1/runs/sdrf', 'POST']
     ])
     const savedBody = JSON.parse(String(fetchMock.mock.calls[1][1]?.body))
     expect(savedBody.columns).toEqual(document.columns)
-    expect(savedBody.rows[0].values).toEqual(document.rows[0].values)
+    expect(savedBody.rows[0]).toEqual({ values: document.rows[0].values, run_id: 'run-1', sample_id: 's-1' })
   })
 })
 

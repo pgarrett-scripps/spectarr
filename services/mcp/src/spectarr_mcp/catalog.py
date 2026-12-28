@@ -61,7 +61,7 @@ RESOURCE_TEMPLATES = [
     {
         "uriTemplate": "spectarr://projects/{project_id}/sdrf",
         "name": "Project SDRF metadata",
-        "description": "Ordered SDRF table, mappings, validation status, and provenance for a project",
+        "description": "Current SDRF table, linked runs and samples, validation status, and imported SDRF files of a project",
         "mimeType": "application/json",
     },
     {
@@ -155,10 +155,10 @@ TOOLS = [
     },
     {
         "name": "get_project_sdrf",
-        "description": "Get the exact ordered SDRF table and validation state for a project.",
+        "description": "Get the SDRF table of a project or one of its experiments. It is always current, because it is written from the runs and samples.",
         "inputSchema": {
             "type": "object",
-            "properties": {"project_id": {"type": "string"}},
+            "properties": {"project_id": {"type": "string"}, "experiment_id": {"type": "string"}},
             "required": ["project_id"],
             "additionalProperties": False,
         },
@@ -174,25 +174,6 @@ TOOLS = [
             "additionalProperties": False,
         },
         "annotations": {"readOnlyHint": True, "openWorldHint": False},
-    },
-    {
-        "name": "generate_project_sdrf",
-        "description": "Replace project SDRF metadata from current runs and extracted metadata. Requires write mode and explicit confirmation.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "project_id": {"type": "string"},
-                "confirm": {"type": "boolean"},
-            },
-            "required": ["project_id", "confirm"],
-            "additionalProperties": False,
-        },
-        "annotations": {
-            "readOnlyHint": False,
-            "destructiveHint": True,
-            "idempotentHint": False,
-            "openWorldHint": False,
-        },
     },
     {
         "name": "validate_project_sdrf",

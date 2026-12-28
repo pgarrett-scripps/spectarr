@@ -10,7 +10,7 @@ from sqlalchemy import func, select
 from spectarr.config import Settings, get_settings
 from spectarr.database import SessionLocal
 from spectarr.models import Artifact, Run
-from spectarr.sdrf import source_files
+from spectarr.sdrf_table import source_files
 from spectarr.storage import LocalArtifactStorage
 
 URL = "/api/v1/incoming/import"

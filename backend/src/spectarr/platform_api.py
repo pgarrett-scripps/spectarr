@@ -65,7 +65,6 @@ from .models import (
     WebhookDestination,
 )
 from .sciex import require_sciex_run
-from .sdrf import fill_blank_cells
 from .pipeline import enqueue_webhook_deliveries, schedule_source_pipeline
 from .processing import reconcile_processing_rule
 from .schemas import (
@@ -506,7 +505,6 @@ def create_extraction_result(
     if artifact.role == ArtifactRole.SOURCE and payload.result_type == "metadata":
         artifact.metadata_json = {**artifact.metadata_json, "acquisition_method": measured_method(payload.payload)}
         refresh_run_facts(artifact.run)
-        fill_blank_cells(artifact.run)
     if existing is None:
         event = EventOutbox(
             topic="artifact.metadata_extracted",
@@ -519,7 +517,9 @@ def create_extraction_result(
     session.flush()
     if existing is None:
         enqueue_webhook_deliveries(session, event)
-    LibraryMaterializer(storage).write_run_manifest(artifact.run)
+    materializer = LibraryMaterializer(storage)
+    materializer.write_run_manifest(artifact.run)
+    materializer.write_project_sdrf(artifact.run.experiment.project)
     session.commit()
     session.refresh(result)
     return result
@@ -590,9 +590,10 @@ def put_acquisition(
     }
     run = artifact.run
     refresh_run_facts(run)
-    fill_blank_cells(run)
     session.flush()
-    LibraryMaterializer(storage).write_run_manifest(run)
+    materializer = LibraryMaterializer(storage)
+    materializer.write_run_manifest(run)
+    materializer.write_project_sdrf(run.experiment.project)
     session.commit()
     return {
         "run_id": run.id,

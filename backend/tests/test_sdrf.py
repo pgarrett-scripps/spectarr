@@ -4,7 +4,7 @@ import io
 import subprocess
 import zipfile
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import ANY, patch
 
 import pytest
 from httpx import AsyncClient
@@ -19,7 +19,7 @@ async def test_sdrf_hierarchy_fixture(client: AsyncClient, hierarchy: dict[str, 
     assert hierarchy["run_id"]
 
 
-async def test_multiplexed_run_and_generated_sdrf_round_trip(client: AsyncClient) -> None:
+async def test_multiplexed_run_has_one_row_per_sample(client: AsyncClient) -> None:
     project = (await client.post(
         "/api/v1/projects",
         json={"name": "Labeled study", "metadata_json": {"keywords": ["proteomics"]}},
@@ -66,9 +66,7 @@ async def test_multiplexed_run_and_generated_sdrf_round_trip(client: AsyncClient
     )
     assert upload.status_code == 201, upload.text
 
-    generated = await client.post(f"/api/v1/projects/{project['id']}/sdrf/generate")
-    assert generated.status_code == 200, generated.text
-    document = generated.json()
+    document = (await client.get(f"/api/v1/projects/{project['id']}/sdrf")).json()
     assert document["columns"].count("comment[sdrf template]") == 1
     assert len(document["rows"]) == 2
     label_column = document["columns"].index("comment[label]")
@@ -102,16 +100,13 @@ async def test_duplicate_legal_columns_import_validation_and_submission_package(
     assert upload.status_code == 201, upload.text
     artifact = upload.json()
 
-    generated = (await client.post(
-        f"/api/v1/projects/{project['id']}/sdrf/generate"
-    )).json()
+    generated = (await client.get(f"/api/v1/projects/{project['id']}/sdrf")).json()
     columns = [*generated["columns"], "comment[sdrf template]", "comment[associated data file]"]
     values = [*generated["rows"][0]["values"], "human v1.1.0", "not applicable"]
     text = "\ufeff" + "\t".join(columns) + "\n" + "\t".join(values) + "\n"
     imported = await client.post(
         f"/api/v1/projects/{project['id']}/sdrf/import",
         files={"file": ("study.sdrf.tsv", text.encode(), "text/tab-separated-values")},
-        data={"synchronize": "true"},
     )
     assert imported.status_code == 200, imported.text
     document = imported.json()
@@ -122,14 +117,12 @@ async def test_duplicate_legal_columns_import_validation_and_submission_package(
         f"/api/v1/projects/{project['id']}/sdrf",
         json={
             "columns": document["columns"],
-            "rows": [{"values": document["rows"][0]["values"]}],
-            "templates": ["ms-proteomics v1.1.0", "human v1.1.0"],
-            "source_filename": "study.sdrf.tsv",
-            "synchronize": True,
+            "rows": [{"values": document["rows"][0]["values"], "run_id": run["id"], "sample_id": sample["id"]}],
         },
     )
     assert saved.status_code == 200, saved.text
-    assert saved.json()["revision"] == document["revision"] + 1
+    assert (saved.json()["columns"], saved.json()["rows"]) == (document["columns"], document["rows"])
+    assert saved.json()["templates"] == ["ms-proteomics v1.1.0", "human v1.1.0"]
 
     validation = await client.post(
         f"/api/v1/projects/{project['id']}/sdrf/validate",
@@ -140,8 +133,9 @@ async def test_duplicate_legal_columns_import_validation_and_submission_package(
     project_manifest = (await client.get(
         f"/api/v1/projects/{project['id']}/manifest"
     )).json()
-    assert project_manifest["sdrf"]["status"] == "valid"
-    assert project_manifest["sdrf"]["revision"] == saved.json()["revision"]
+    assert project_manifest["sdrf"] == {"filename": "samples.sdrf.tsv", "sha256": ANY}
+    checked = (await client.get(f"/api/v1/projects/{project['id']}/sdrf")).json()
+    assert checked["status"] == "valid"
 
     preview = (await client.get(
         f"/api/v1/projects/{project['id']}/submission/preview"
@@ -152,25 +146,15 @@ async def test_duplicate_legal_columns_import_validation_and_submission_package(
     package = await client.get(f"/api/v1/projects/{project['id']}/submission/export")
     assert package.status_code == 200, package.text
     with zipfile.ZipFile(io.BytesIO(package.content)) as archive:
-        assert "study.sdrf.tsv" in archive.namelist()
+        assert "submission-study.sdrf.tsv" in archive.namelist()
         assert "files/hela-01__HeLa__" in "\n".join(archive.namelist())
         assert "checksums.sha256" in archive.namelist()
         assert "spectarr-submission.json" in archive.namelist()
 
 
-async def test_sdrf_rejects_missing_required_columns(client: AsyncClient, hierarchy: dict[str, str]) -> None:
-    imported = await client.post(
-        f"/api/v1/projects/{hierarchy['project_id']}/sdrf/import",
-        files={"file": ("bad.sdrf.tsv", b"source name\tassay name\nHeLa\trun\n")},
-    )
-    assert imported.status_code == 200
-    validation = await client.post(
-        f"/api/v1/projects/{hierarchy['project_id']}/sdrf/validate",
-        json={"ontology": False},
-    )
-    assert validation.status_code == 200
-    assert validation.json()["valid"] is False
-    assert any(message["code"] == "missing_column" for message in validation.json()["messages"])
+def test_missing_required_columns_are_reported() -> None:
+    messages = structural_validation(["source name", "assay name"], [["HeLa", "run"]])["messages"]
+    assert any(message["code"] == "missing_column" for message in messages)
 
 
 async def test_official_validator_reports_each_error_separately() -> None:
@@ -215,14 +199,14 @@ async def test_same_sample_name_in_two_experiments_maps_to_each_runs_own_sample(
         expected[run["id"]] = sample["id"]
 
     path = f"/api/v1/projects/{project['id']}/sdrf"
-    generated = await client.post(f"{path}/generate")
-    assert generated.status_code == 200, generated.text
-    assert {row["run_id"]: row["sample_id"] for row in generated.json()["rows"]} == expected
+    table = (await client.get(path)).json()
+    assert {row["run_id"]: row["sample_id"] for row in table["rows"]} == expected
+    # One study can span experiments, so its samples keep their name.
+    assert [row["values"][0] for row in table["rows"]] == ["HeLa", "HeLa"]
     exported = await client.get(f"{path}/export")
     imported = await client.post(
         f"{path}/import",
         files={"file": ("study.sdrf.tsv", exported.content)},
-        data={"synchronize": "true"},
     )
     assert imported.status_code == 200, imported.text
     assert {row["run_id"]: row["sample_id"] for row in imported.json()["rows"]} == expected
@@ -260,3 +244,175 @@ async def test_sdrf_export_supports_non_latin_filenames(client: AsyncClient, hie
     assert exported.headers["content-disposition"] == (
         "attachment; filename*=UTF-8''%E7%A0%94%E7%A9%B6.sdrf.tsv"
     )
+
+
+class Study:
+    """A project with helpers for runs and SDRF files."""
+
+    def __init__(self, client: AsyncClient, project_id: str) -> None:
+        self.client, self.project_id, self.path = client, project_id, f"/api/v1/projects/{project_id}/sdrf"
+
+    @classmethod
+    async def create(cls, client: AsyncClient, name: str) -> Study:
+        return cls(client, (await client.post("/api/v1/projects", json={"name": name})).json()["id"])
+
+    async def experiment(self, name: str) -> str:
+        response = await self.client.post("/api/v1/experiments", json={"project_id": self.project_id, "name": name})
+        return response.json()["id"]
+
+    async def run(self, experiment_id: str, filename: str, name: str | None = None) -> str:
+        run = (await self.client.post("/api/v1/runs", json={
+            "experiment_id": experiment_id, "name": name or filename.rsplit(".", 1)[0],
+        })).json()
+        upload = await self.client.post(
+            f"/api/v1/runs/{run['id']}/artifacts/upload", files={"file": (filename, filename.encode())}, data={"role": "source"},
+        )
+        assert upload.status_code == 201, upload.text
+        return run["id"]
+
+    async def load(self, filename: str, columns: list[str], *rows: list[str], **data: str) -> dict:
+        text = "\n".join("\t".join(row) for row in (columns, *rows)) + "\n"
+        response = await self.client.post(f"{self.path}/import", files={"file": (filename, text.encode())}, data=data)
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    async def table(self, **query: str) -> dict:
+        response = await self.client.get(self.path, params=query)
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    async def save(self, table: dict) -> dict:
+        response = await self.client.put(self.path, json={"columns": table["columns"], "rows": [
+            {key: row[key] for key in ("values", "run_id", "sample_id")} for row in table["rows"]
+        ]})
+        assert response.status_code == 200, response.text
+        return response.json()
+
+
+def cells(table: dict) -> dict[str, dict[str, str]]:
+    return {row["run_id"]: dict(zip(table["columns"], row["values"], strict=True)) for row in table["rows"]}
+
+
+ORGANISM = "characteristics[organism]"
+FILE = "comment[data file]"
+
+
+async def test_two_datasets_in_one_experiment_stay_apart(client: AsyncClient) -> None:
+    study = await Study.create(client, "Mixed")
+    experiment = await study.experiment("Two datasets")
+    first, second = await study.run(experiment, "a.raw"), await study.run(experiment, "b.raw")
+    columns = ["source name", ORGANISM, "assay name", FILE]
+    await study.load("PXD000001.sdrf.tsv", [*columns, "factor value[drug]"], ["Sample 1", "homo sapiens", "run 1", "a.raw", "none"])
+    table = await study.load("PXD000002.sdrf.tsv", columns, ["Sample 1", "mus musculus", "run 1", "folder/B.raw.gz"], ["Sample 2", "mus musculus", "run 2", "c.raw"])
+    assert (table["imported_rows"], table["matched_rows"]) == (2, 1)
+    found = cells(table)
+    # The first dataset is untouched by the second, although sample and assay names repeat.
+    assert (found[first]["source name"], found[first][ORGANISM]) == ("Sample 1 (PXD000001)", "homo sapiens")
+    assert (found[second]["source name"], found[second][ORGANISM]) == ("Sample 1 (PXD000002)", "mus musculus")
+    assert (found[first]["assay name"], found[second]["assay name"]) == ("a", "b")
+    assert (found[first]["factor value[drug]"], found[second]["factor value[drug]"]) == ("none", "not available")
+    assert [(item["filename"], item["row_count"], item["matched_rows"]) for item in table["imports"]] == [
+        ("PXD000001.sdrf.tsv", 1, 1), ("PXD000002.sdrf.tsv", 2, 1),
+    ]
+    # A file for one of the runs has the names of its own dataset.
+    export = await client.post("/api/v1/runs/sdrf", json={"run_ids": [second]})
+    assert export.status_code == 200, export.text
+    line = dict(zip(*(item.split("\t") for item in export.text.splitlines()), strict=True))
+    assert (line["source name"], line["assay name"]) == ("Sample 1", "run 1")
+    # The file for the whole project can be imported again without changing anything.
+    exported = (await client.get(f"{study.path}/export")).text.splitlines()
+    again = await study.load("all.sdrf.tsv", *(item.split("\t") for item in exported))
+    assert cells(again) == found
+
+
+async def test_rows_wait_for_files_that_arrive_later(client: AsyncClient) -> None:
+    study = await Study.create(client, "Early table")
+    experiment, other = await study.experiment("One"), await study.experiment("Two")
+    table = await study.load("early.sdrf.tsv", ["source name", ORGANISM, FILE], ["liver", "homo sapiens", "late.raw"], experiment_id=experiment)
+    assert (table["rows"], table["matched_rows"]) == ([], 0)
+    outside = await study.run(other, "late.raw", "outside")
+    inside = await study.run(experiment, "late.raw", "inside")
+    found = cells(await study.table())
+    assert (found[inside]["source name"], found[inside][ORGANISM]) == ("liver", "homo sapiens")
+    assert found[outside][ORGANISM] == "not available"
+    assert list(cells(await study.table(experiment_id=other))) == [outside]
+    # What an import matched does not depend on the experiment in view.
+    await study.load("whole.sdrf.tsv", ["source name", FILE, "assay name"], ["liver", "late.raw", "inside"])
+    assert [item["matched_rows"] for item in (await study.table(experiment_id=other))["imports"]] == [1]
+    imports = (await study.table())["imports"]
+    assert (await client.delete(f"{study.path}/imports/{imports[0]['id']}")).status_code == 204
+    assert cells(await study.table()) == found
+
+
+async def test_moving_a_run_keeps_its_values(client: AsyncClient) -> None:
+    study, target = await Study.create(client, "From"), await Study.create(client, "To")
+    old, new = await study.experiment("Old"), await target.experiment("New")
+    run_id = await study.run(old, "move.raw")
+    await study.load("PXD000003.sdrf.tsv", ["source name", ORGANISM, "comment[label]", FILE, "factor value[time]"],
+                     ["S1", "homo sapiens", "TMT126", "move.raw", "1 h"], ["S2", "homo sapiens", "TMT127N", "move.raw", "2 h"])
+    before = (await study.table())["rows"]
+    moved = await client.post("/api/v1/runs/bulk-assignment", json={"run_ids": [run_id], "experiment_id": new})
+    assert moved.status_code == 200, moved.text
+    assert (await study.table())["rows"] == []
+    assert [row["values"] for row in (await target.table())["rows"]] == [row["values"] for row in before]
+
+
+async def test_edits_are_stored_in_runs_and_samples(client: AsyncClient) -> None:
+    study = await Study.create(client, "Edits")
+    experiment = await study.experiment("One")
+    first, second, plain = [await study.run(experiment, f"{name}.raw") for name in ("a", "b", "c")]
+    await study.load("s.sdrf.tsv", ["source name", ORGANISM, FILE], ["pool", "homo sapiens", "a.raw"], ["pool", "homo sapiens", "b.raw"])
+    table = await study.table()
+    organism, name = table["columns"].index(ORGANISM), table["columns"].index("source name")
+    rows = {row["run_id"]: row["values"] for row in table["rows"]}
+    # One changed row is enough for a sample that several runs share.
+    rows[first][organism] = "mus musculus"
+    rows[first][name] = rows[second][name] = "renamed pool"
+    # A run without a sample gets one when a sample value is given.
+    rows[plain][organism] = "danio rerio"
+    for row in table["rows"]:
+        row["values"].append("not available" if row["run_id"] != plain else "x")
+    table["columns"].append("factor value[dose]")
+    saved = await study.save(table)
+    found = cells(saved)
+    assert [found[run][ORGANISM] for run in (first, second, plain)] == ["mus musculus", "mus musculus", "danio rerio"]
+    assert found[first]["source name"] == found[second]["source name"] == "renamed pool"
+    assert found[plain]["source name"] == "c"
+    assert [found[run]["factor value[dose]"] for run in (first, plain)] == ["not available", "x"]
+    samples = {row["run_id"]: row["sample_id"] for row in saved["rows"]}
+    assert samples[first] == samples[second] == table["rows"][0]["sample_id"]
+    assert [run["id"] for run in (await client.get("/api/v1/runs", params={"query": "danio"})).json()] == [plain]
+    # Saving what is shown changes nothing, and a removed column is gone.
+    assert (await study.save(saved))["content_sha256"] == saved["content_sha256"]
+    position = saved["columns"].index("factor value[dose]")
+    for row in saved["rows"]:
+        row["values"].pop(position)
+    saved["columns"].pop(position)
+    assert "factor value[dose]" not in (await study.save(saved))["columns"]
+
+
+async def test_table_file_follows_every_change(client: AsyncClient) -> None:
+    from spectarr.config import get_settings
+
+    study = await Study.create(client, "On disk")
+    experiment = await study.experiment("One")
+    await study.run(experiment, "a.raw")
+    path = next(get_settings().storage_root.rglob("on-disk__*/samples.sdrf.tsv"))
+    # A download has the names that "spectarr get" gives the files. The copy in the library has the names used there.
+    assert "\ta.raw\t" in (await client.get(f"{study.path}/export")).text
+    lines = [line.split("\t") for line in path.read_text().splitlines()]
+    name = lines[1][lines[0].index(FILE)]
+    assert name.startswith("a__") and next(path.parent.rglob(name)).is_file()
+    await study.load("s.sdrf.tsv", ["source name", ORGANISM, FILE], ["liver", "homo sapiens", "a.raw"])
+    assert "homo sapiens" in path.read_text()
+
+
+async def test_unknown_row_is_rejected_without_changes(client: AsyncClient) -> None:
+    study = await Study.create(client, "Unknown row")
+    await study.run(await study.experiment("One"), "a.raw")
+    table = await study.table()
+    values = [*table["rows"][0]["values"]]
+    values[table["columns"].index(FILE)] = values[table["columns"].index("assay name")] = "elsewhere"
+    response = await client.put(study.path, json={"columns": table["columns"], "rows": [{"values": values}]})
+    assert response.status_code == 422
+    assert response.json()["detail"] == "Row 1 does not belong to a run"

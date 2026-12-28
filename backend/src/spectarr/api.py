@@ -45,8 +45,7 @@ from .models import (
     RunAnnotation,
     RunSample,
     Sample,
-    SdrfDocument,
-    SdrfRow,
+    SdrfImport,
     SpectrumCatalog,
 )
 from .sciex import require_sciex_run, require_sciex_source
@@ -88,7 +87,8 @@ from .schemas import (
     SpectrumCatalogCreate,
     SpectrumCatalogFail,
     SpectrumQuery,
-    SdrfDocumentWrite,
+    SdrfExport,
+    SdrfTableWrite,
     SdrfValidationRequest,
     SubmissionPreviewRead,
 )
@@ -126,13 +126,21 @@ from .lifecycle import (
 from .sdrf import (
     COMMON_TEMPLATES,
     build_submission_zip,
-    document_view,
-    generate_document,
     parse_sdrf,
-    replace_document,
-    serialize_sdrf,
     submission_preview,
+    table_filename,
+    table_view,
     validate_document,
+)
+from .sdrf_table import (
+    Table,
+    apply_waiting_rows,
+    build_table,
+    import_rows,
+    load_runs,
+    move_samples,
+    project_runs,
+    save_table,
 )
 
 
@@ -448,33 +456,49 @@ def list_sdrf_templates() -> dict:
     return {"specification_version": "v1.1.0", "templates": COMMON_TEMPLATES}
 
 
-@router.get("/projects/{project_id}/sdrf", tags=["sdrf"])
-def get_project_sdrf(project_id: str, session: SessionDep) -> dict:
+def sdrf_scope(session: Session, project_id: str, experiment_id: str | None) -> tuple[Project, list[Run], str]:
+    """Return the runs of a project, or of one of its experiments."""
     project = fetch_or_404(session, Project, project_id)
-    if project.sdrf_document is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "This project does not have an SDRF document")
-    return document_view(project.sdrf_document)
+    if experiment_id and fetch_or_404(session, Experiment, experiment_id).project_id != project.id:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Experiment not found in this project")
+    return project, project_runs(session, project.id, experiment_id), experiment_id or ""
+
+
+def sdrf_response(session: Session, project_id: str, experiment_id: str | None) -> dict:
+    project, runs, scope = sdrf_scope(session, project_id, experiment_id)
+    query = select(SdrfImport).where(SdrfImport.project_id == project.id).order_by(SdrfImport.created_at, SdrfImport.id)
+    if experiment_id:
+        query = query.where(or_(SdrfImport.experiment_id.is_(None), SdrfImport.experiment_id == experiment_id))
+    everything = project_runs(session, project.id) if experiment_id else runs
+    return table_view(project, build_table(runs), list(session.scalars(query)), everything, scope)
+
+
+def sdrf_download(table: Table, filename: str) -> Response:
+    return Response(
+        table.encode(),
+        media_type="text/tab-separated-values; charset=utf-8",
+        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(filename)}"},
+    )
+
+
+@router.get("/projects/{project_id}/sdrf", tags=["sdrf"])
+def get_project_sdrf(project_id: str, session: SessionDep, experiment_id: str | None = None) -> dict:
+    return sdrf_response(session, project_id, experiment_id)
 
 
 @router.put("/projects/{project_id}/sdrf", tags=["sdrf"])
 def put_project_sdrf(
-    project_id: str,
-    payload: SdrfDocumentWrite,
-    session: SessionDep,
-    storage: StorageDep,
+    project_id: str, payload: SdrfTableWrite, session: SessionDep, storage: StorageDep, experiment_id: str | None = None
 ) -> dict:
-    project = fetch_or_404(session, Project, project_id)
-    document = replace_document(
-        session,
-        project,
-        [column.strip() for column in payload.columns],
-        [[str(value) for value in row.values] for row in payload.rows],
-        templates=payload.templates,
-        source_filename=payload.source_filename,
-        synchronize=payload.synchronize,
-    )
-    LibraryMaterializer(storage).write_project_manifest(project)
-    return document_view(document)
+    """Store the rows in their runs and samples. Runs without a row stay as they are."""
+    project, runs, _ = sdrf_scope(session, project_id, experiment_id)
+    try:
+        save_table(session, runs, payload.columns, [(row.run_id, row.sample_id, row.values) for row in payload.rows])
+    except ValueError as error:
+        session.rollback()
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(error)) from error
+    write_sdrf_manifests(session, storage, project, runs)
+    return sdrf_response(session, project_id, experiment_id)
 
 
 @router.post("/projects/{project_id}/sdrf/import", tags=["sdrf"])
@@ -483,63 +507,64 @@ def import_project_sdrf(
     session: SessionDep,
     storage: StorageDep,
     file: Annotated[UploadFile, File()],
-    synchronize: Annotated[bool, Form()] = True,
+    experiment_id: Annotated[str | None, Form()] = None,
 ) -> dict:
-    project = fetch_or_404(session, Project, project_id)
-    content = file.file.read(50 * 1024 * 1024 + 1)
-    columns, rows = parse_sdrf(content)
-    document = replace_document(
-        session,
-        project,
-        columns,
-        rows,
-        source_filename=Path(file.filename or f"{project.name}.sdrf.tsv").name,
-        synchronize=synchronize,
-    )
-    LibraryMaterializer(storage).write_project_manifest(project)
-    return document_view(document)
+    """Fill in the runs whose file names match. The other rows wait for their files."""
+    project, runs, _ = sdrf_scope(session, project_id, experiment_id)
+    columns, rows = parse_sdrf(file.file.read(50 * 1024 * 1024 + 1))
+    filename = Path(file.filename or table_filename(project)).name
+    for old in session.scalars(select(SdrfImport).where(
+        SdrfImport.project_id == project.id, SdrfImport.filename == filename, SdrfImport.experiment_id == experiment_id,
+    )):
+        session.delete(old)
+    session.add(SdrfImport(project_id=project.id, experiment_id=experiment_id, filename=filename, columns=columns, rows=rows))
+    matched = import_rows(session, runs, columns, rows, filename)
+    write_sdrf_manifests(session, storage, project, runs)
+    return {**sdrf_response(session, project_id, experiment_id), "imported_rows": len(rows), "matched_rows": matched}
 
 
-@router.post("/projects/{project_id}/sdrf/generate", tags=["sdrf"])
-def generate_project_sdrf(project_id: str, session: SessionDep, storage: StorageDep) -> dict:
-    project = fetch_or_404(session, Project, project_id)
-    document = generate_document(session, project)
-    LibraryMaterializer(storage).write_project_manifest(project)
-    return document_view(document)
+@router.delete("/projects/{project_id}/sdrf/imports/{import_id}", status_code=status.HTTP_204_NO_CONTENT, tags=["sdrf"])
+def delete_sdrf_import(project_id: str, import_id: str, session: SessionDep) -> None:
+    """Forget an imported file. Values that it gave to runs stay."""
+    item = fetch_or_404(session, SdrfImport, import_id)
+    if item.project_id != project_id:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "SDRF import not found in this project")
+    session.delete(item)
+    session.commit()
+
+
+def write_sdrf_manifests(session: Session, storage: LocalArtifactStorage, project: Project, runs: list[Run]) -> None:
+    session.commit()
+    materializer = LibraryMaterializer(storage)
+    for run in runs:
+        materializer.write_run_manifest(run)
+    materializer.write_project_manifest(project)
 
 
 @router.post("/projects/{project_id}/sdrf/validate", tags=["sdrf"])
-def validate_project_sdrf(
-    project_id: str,
-    payload: SdrfValidationRequest,
-    session: SessionDep,
-    storage: StorageDep,
-) -> dict:
-    project = fetch_or_404(session, Project, project_id)
-    document = project.sdrf_document
-    if document is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "This project does not have an SDRF document")
-    report = validate_document(document, ontology=payload.ontology)
-    document.validation_report = report
-    document.validation_engine = report["engine"]
-    document.status = "valid" if report["valid"] else "invalid"
+def validate_project_sdrf(project_id: str, payload: SdrfValidationRequest, session: SessionDep) -> dict:
+    project, runs, scope = sdrf_scope(session, project_id, payload.experiment_id)
+    table = build_table(runs)
+    report = validate_document(table, ontology=payload.ontology)
+    project.sdrf_checks = {**project.sdrf_checks, scope: {"sha256": table.sha256, "report": report}}
     session.commit()
-    LibraryMaterializer(storage).write_project_manifest(project)
     return report
 
 
 @router.get("/projects/{project_id}/sdrf/export", tags=["sdrf"])
-def export_project_sdrf(project_id: str, session: SessionDep) -> Response:
-    project = fetch_or_404(session, Project, project_id)
-    document = project.sdrf_document
-    if document is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "This project does not have an SDRF document")
-    filename = Path(document.source_filename or f"{project.name}.sdrf.tsv").name
-    return Response(
-        serialize_sdrf(document.columns, [row.values for row in document.rows]),
-        media_type="text/tab-separated-values; charset=utf-8",
-        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(filename)}"},
-    )
+def export_project_sdrf(project_id: str, session: SessionDep, experiment_id: str | None = None) -> Response:
+    project, runs, _ = sdrf_scope(session, project_id, experiment_id)
+    return sdrf_download(build_table(runs), table_filename(project))
+
+
+@router.post("/runs/sdrf", tags=["sdrf"])
+@read_operation
+def export_runs_sdrf(payload: SdrfExport, request: Request, session: SessionDep) -> Response:
+    """Download one SDRF file for any runs, also from several projects."""
+    runs = load_runs(session, select(Run).where(Run.id.in_(payload.run_ids), visibility(request.state.principal, Run)))
+    if len(runs) != len(set(payload.run_ids)):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "One or more runs were not found")
+    return sdrf_download(build_table(runs), "runs.sdrf.tsv")
 
 
 @router.get(
@@ -2124,6 +2149,9 @@ def create_artifact_record(
     try:
         session.add(artifact)
         session.flush()
+        if role == ArtifactRole.SOURCE:
+            session.refresh(artifact.run, ["artifacts"])
+            apply_waiting_rows(session, artifact.run)
         materializer = LibraryMaterializer(storage)
         materializer.materialize_artifact(artifact)
         materializer.write_catalog(session)
@@ -2394,26 +2422,6 @@ def project_views(session: Session, projects: list[Project]) -> list[dict]:
         .where(Experiment.project_id.in_(project_ids), Artifact.state == ArtifactState.READY)
         .group_by(Experiment.project_id)
     ).all())
-    documents = {
-        row.project_id: {
-            "status": row.status,
-            "revision": row.revision,
-            "row_count": row.row_count,
-            "source_filename": row.source_filename,
-        }
-        for row in session.execute(
-            select(
-                SdrfDocument.project_id, SdrfDocument.status, SdrfDocument.revision,
-                SdrfDocument.source_filename, func.count(SdrfRow.id).label("row_count"),
-            )
-            .outerjoin(SdrfRow, SdrfRow.document_id == SdrfDocument.id)
-            .where(SdrfDocument.project_id.in_(project_ids))
-            .group_by(
-                SdrfDocument.project_id, SdrfDocument.status, SdrfDocument.revision,
-                SdrfDocument.source_filename,
-            )
-        )
-    }
     return [
         {
             "id": project.id,
@@ -2421,7 +2429,6 @@ def project_views(session: Session, projects: list[Project]) -> list[dict]:
             "description": project.description,
             "system_key": project.system_key,
             "metadata_json": project.metadata_json,
-            "sdrf": documents.get(project.id),
             "created_at": project.created_at,
             "updated_at": project.updated_at,
             "runCount": run_counts.get(project.id, 0),
@@ -2470,11 +2477,15 @@ def assign_runs(
                 artifact.library_path = None
                 artifact.materialization_mode = None
             run.experiment = destination
-            run.sample = sample
-            run.sample_links.clear()
             if sample:
+                run.sample = sample
+                run.sample_links.clear()
                 run.sample_links.append(RunSample(sample=sample, position=0))
+            elif destination.id != previous_experiment_id:
+                # The SDRF values of the samples move with the run.
+                move_samples(session, run, list(run.sample_links))
             run.assignment_status = "assigned"
+            apply_waiting_rows(session, run)
             session.flush()
             for artifact in run.artifacts:
                 new_paths.append(materializer.materialize_artifact(artifact))

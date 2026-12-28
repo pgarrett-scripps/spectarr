@@ -1,34 +1,25 @@
-import { CheckCircle2, Circle, Download, FileUp, Save } from 'lucide-react'
+import { CheckCircle2, Circle, Download, FileUp, Save, X } from 'lucide-react'
 import { FormEvent, useCallback, useEffect, useRef, useState } from 'react'
 import { useParams } from 'react-router-dom'
-import { ApiError, api } from '../api/client'
+import { api } from '../api/client'
 import { useAuth } from '../auth/AuthContext'
 import { formatBytes } from '../components/Data'
-import { ConfirmDialog } from '../components/Dialog'
 import { LeaveGuard } from '../components/LeaveGuard'
 import { ApiErrorBanner, LoadingState, Panel } from '../components/Page'
 import { ProjectHeader } from '../components/ProjectHeader'
 import { SdrfEditor, type SdrfCell } from '../components/SdrfEditor'
 import { sdrfLabel } from '../components/sdrfLabel'
-import type { Project, SdrfDocument, SdrfTemplate, SdrfValidationReport, SubmissionPreview } from '../types'
+import { saveBlob } from '../saveBlob'
+import type { Experiment, Project, SdrfDocument, SdrfTemplate, SdrfValidationReport, SubmissionPreview } from '../types'
 
 const MESSAGE_LIMIT = 50
 const lines = (value: unknown): string => Array.isArray(value) ? value.join('\n') : ''
 const text = (value: unknown): string => typeof value === 'string' ? value : ''
 const list = (value: string): string[] => value.split(/\r?\n/).map(item => item.trim()).filter(Boolean)
+const TEMPLATE_COLUMN = 'comment[sdrf template]'
+const isTemplate = (column: string) => column.trim().toLowerCase() === TEMPLATE_COLUMN
 const reason = (cause: unknown) => cause instanceof Error ? cause.message : 'Something went wrong'
 const plural = (count: number, word: string) => `${count.toLocaleString()} ${word}${count === 1 ? '' : 's'}`
-
-function saveBlob(blob: Blob, filename: string) {
-  const url = URL.createObjectURL(blob)
-  const anchor = window.document.createElement('a')
-  anchor.href = url
-  anchor.download = filename
-  window.document.body.append(anchor)
-  anchor.click()
-  anchor.remove()
-  window.setTimeout(() => URL.revokeObjectURL(url), 0)
-}
 
 function detailValues(project: Project) {
   return {
@@ -58,7 +49,6 @@ function ProjectMetadataEditor({ projectId }: { projectId: string }) {
   const [error, setError] = useState('')
   const [detailsDirty, setDetailsDirty] = useState(false)
   const [tableDirty, setTableDirty] = useState(false)
-  const [document, setDocument] = useState<SdrfDocument>()
   const [preview, setPreview] = useState<SubmissionPreview>()
   const [previewError, setPreviewError] = useState('')
 
@@ -90,8 +80,8 @@ function ProjectMetadataEditor({ projectId }: { projectId: string }) {
     {!project && !error && <LoadingState label="Loading metadata" />}
     {project && <div className="metadata-stack">
       <ProjectDetails project={project} canEdit={canEdit} onSaved={setProject} onDirty={setDetailsDirty} />
-      <SampleTable project={project} canEdit={canEdit} document={document} setDocument={setDocument} dirty={tableDirty} setDirty={setTableDirty} onChanged={loadPreview} />
-      <Submission project={project} document={document} preview={preview} error={previewError} detailsDirty={detailsDirty} tableDirty={tableDirty} onRetry={() => void loadPreview()} />
+      <SampleTable project={project} canEdit={canEdit} dirty={tableDirty} setDirty={setTableDirty} onChanged={loadPreview} />
+      <Submission project={project} preview={preview} error={previewError} detailsDirty={detailsDirty} tableDirty={tableDirty} onRetry={() => void loadPreview()} />
     </div>}
   </>
 }
@@ -168,12 +158,14 @@ function ProjectDetails({ project, canEdit, onSaved, onDirty }: { project: Proje
   </Panel>
 }
 
-function SampleTable({ project, canEdit, document, setDocument, dirty, setDirty, onChanged }: {
-  project: Project, canEdit: boolean, document?: SdrfDocument, setDocument: React.Dispatch<React.SetStateAction<SdrfDocument | undefined>>
-  dirty: boolean, setDirty: (dirty: boolean) => void, onChanged: () => Promise<void>
+function SampleTable({ project, canEdit, dirty, setDirty, onChanged }: {
+  project: Project, canEdit: boolean, dirty: boolean, setDirty: (dirty: boolean) => void, onChanged: () => Promise<void>
 }) {
   const upload = useRef<HTMLInputElement>(null)
   const running = useRef(false)
+  const [document, setDocument] = useState<SdrfDocument>()
+  const [experiments, setExperiments] = useState<Experiment[]>([])
+  const [experimentId, setExperimentId] = useState('')
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState('')
   const [templates, setTemplates] = useState<SdrfTemplate[]>([])
@@ -184,25 +176,27 @@ function SampleTable({ project, canEdit, document, setDocument, dirty, setDirty,
   const [notice, setNotice] = useState('')
   const [focus, setFocus] = useState<SdrfCell>()
   const [version, setVersion] = useState(0)
-  const [replacing, setReplacing] = useState<{ file?: File }>()
 
   const load = useCallback(async () => {
     setLoading(true)
     setLoadError('')
     try {
-      const value = await api.projectSdrf(project.id)
+      const value = await api.projectSdrf(project.id, experimentId)
       setDocument(value)
       setValidation(value.validationReport)
+      setFocus(undefined)
+      setVersion(current => current + 1)
     } catch (cause) {
-      if (!(cause instanceof ApiError) || cause.status !== 404) setLoadError(reason(cause))
+      setLoadError(reason(cause))
     } finally {
       setLoading(false)
     }
-  }, [project.id, setDocument])
+  }, [project.id, experimentId])
+  useEffect(() => { void load() }, [load])
   useEffect(() => {
-    void load()
     api.sdrfTemplates().then(setTemplates).catch(() => setTemplates([]))
-  }, [load])
+    api.experiments(project.id).then(setExperiments).catch(() => setExperiments([]))
+  }, [project.id])
 
   // Only one table operation runs at a time. Rejects so that a dialog can show the error itself.
   const exclusive = async (label: string, work: () => Promise<string>) => {
@@ -224,23 +218,24 @@ function SampleTable({ project, canEdit, document, setDocument, dirty, setDirty,
 
   const saveTable = async () => {
     if (!document || !dirty) return
-    setDocument(await api.saveProjectSdrf(project.id, document))
+    setDocument(await api.saveProjectSdrf(project.id, document, experimentId))
     setDirty(false)
   }
-  const replace = (file?: File) => exclusive(file ? 'Importing' : 'Generating', async () => {
-    const value = file ? await api.importProjectSdrf(project.id, file) : await api.generateProjectSdrf(project.id)
-    setDocument(value)
-    setDirty(false)
+  const importFile = (file: File) => perform('Importing', async () => {
+    await saveTable()
+    const result = await api.importProjectSdrf(project.id, file, experimentId)
+    setDocument(result.document)
     setValidation(undefined)
     setFocus(undefined)
     setVersion(current => current + 1)
     await onChanged()
-    return `${plural(value.rows.length, 'row')} ${file ? 'imported' : 'generated'}`
+    return `${result.matchedRows.toLocaleString()} of ${plural(result.rowCount, 'row')} matched a file`
   })
-  const requestReplace = (file?: File) => {
-    if (document) setReplacing({ file })
-    else replace(file).catch(cause => setError(reason(cause)))
-  }
+  const forgetImport = (id: string) => perform('Removing', async () => {
+    await api.deleteSdrfImport(project.id, id)
+    setDocument(current => current && { ...current, imports: current.imports.filter(item => item.id !== id) })
+    return ''
+  })
   const save = () => perform('Saving', async () => {
     await saveTable()
     await onChanged()
@@ -248,7 +243,7 @@ function SampleTable({ project, canEdit, document, setDocument, dirty, setDirty,
   })
   const validate = () => perform('Validating', async () => {
     await saveTable()
-    const report = await api.validateProjectSdrf(project.id, ontology)
+    const report = await api.validateProjectSdrf(project.id, ontology, experimentId)
     setValidation(report)
     setDocument(current => current && { ...current, status: report.valid ? 'valid' : 'invalid', validationReport: report })
     await onChanged()
@@ -257,7 +252,7 @@ function SampleTable({ project, canEdit, document, setDocument, dirty, setDirty,
   const exportTable = () => perform('Exporting', async () => {
     const changed = dirty
     await saveTable()
-    saveBlob(await api.downloadProjectSdrf(project.id), document?.sourceFilename ?? `${project.name}.sdrf.tsv`)
+    saveBlob(await api.downloadProjectSdrf(project.id, experimentId), document?.filename ?? 'samples.sdrf.tsv')
     if (changed) await onChanged()
     return ''
   })
@@ -273,18 +268,35 @@ function SampleTable({ project, canEdit, document, setDocument, dirty, setDirty,
     setValidation(undefined)
   }
   const editCell = (rowIndex: number, columnIndex: number, value: string) => {
-    updateDraft(current => ({
-      ...current,
-      rows: current.rows.map((row, index) => index === rowIndex ? { ...row, values: row.values.map((cell, position) => position === columnIndex ? value : cell) } : row)
-    }))
+    updateDraft(current => {
+      // Rows of one sample share what describes the sample.
+      const sampleId = current.columns[columnIndex].trim().toLowerCase().startsWith('characteristics[') ? current.rows[rowIndex].sampleId : undefined
+      return {
+        ...current,
+        rows: current.rows.map((row, index) => index === rowIndex || (sampleId && row.sampleId === sampleId) ? { ...row, values: row.values.map((cell, position) => position === columnIndex ? value : cell) } : row)
+      }
+    })
     setValidation(current => {
       const messages = current?.messages.filter(message => message.row !== rowIndex || message.column !== columnIndex) ?? []
       return current && !current.valid && messages.length ? { ...current, messages } : undefined
     })
   }
-  const toggleTemplate = (name: string) => updateShape(current => ({
-    ...current, templates: current.templates.includes(name) ? current.templates.filter(value => value !== name) : [...current.templates, name]
-  }))
+  const fillColumn = (column: number, value: string, rows: number[]) => {
+    const chosen = new Set(rows)
+    updateDraft(current => ({ ...current, rows: current.rows.map((row, index) => chosen.has(index) ? { ...row, values: row.values.map((cell, position) => position === column ? value : cell) } : row) }))
+    setValidation(undefined)
+  }
+  const toggleTemplate = (name: string) => updateShape(current => {
+    const names = current.templates.includes(name) ? current.templates.filter(value => value !== name) : [...current.templates, name]
+    if (names.length === 0) return current
+    const kept = current.columns.flatMap((column, index) => isTemplate(column) ? [] : [index])
+    return {
+      ...current,
+      templates: names,
+      columns: [...kept.map(index => current.columns[index]), ...names.map(() => TEMPLATE_COLUMN)],
+      rows: current.rows.map(row => ({ ...row, values: [...kept.map(index => row.values[index]), ...names] }))
+    }
+  })
 
   const messages = [...(validation?.messages ?? [])].sort((left, right) => Number(right.severity === 'error') - Number(left.severity === 'error'))
   const errors = messages.filter(message => message.severity === 'error').length
@@ -294,17 +306,20 @@ function SampleTable({ project, canEdit, document, setDocument, dirty, setDirty,
   return <Panel title="Samples">
     <div className="sdrf-panel-body">
       {(document || !loading) && !loadError && <div className="sdrf-commands">
+        {experiments.length > 1 && <select className="toolbar-select" aria-label="Experiment" value={experimentId} disabled={locked || dirty} title={dirty ? 'Save the table first' : undefined} onChange={event => {
+          setNotice('')
+          setExperimentId(event.target.value)
+        }}><option value="">All experiments</option>{experiments.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select>}
         {document && <span className="sdrf-summary-line"><span>{plural(document.rows.length, 'row')}</span><strong className={dirty ? 'is-unsaved' : document.status === 'invalid' ? 'is-invalid' : ''}>{state}</strong></span>}
         {canEdit && <div className="sdrf-command-group">
           <input name="sdrf" ref={upload} type="file" accept=".tsv,.txt,text/tab-separated-values" aria-label="SDRF file" hidden onChange={event => {
             const file = event.target.files?.[0]
             event.target.value = ''
-            if (file) requestReplace(file)
+            if (file) importFile(file)
           }} />
           <button className="button button-secondary" onClick={() => upload.current?.click()} disabled={locked}><FileUp size={15} /> Import SDRF</button>
-          <button className="button button-secondary" onClick={() => requestReplace()} disabled={locked}>Generate from runs</button>
         </div>}
-        {document && <div className="sdrf-command-group">
+        {document && document.rows.length > 0 && <div className="sdrf-command-group">
           {canEdit && <button className="button button-secondary" onClick={validate} disabled={locked}>Validate</button>}
           <button className="button button-secondary" onClick={exportTable} disabled={locked}><Download size={15} /> Export</button>
           {canEdit && <button className="button button-primary" onClick={save} disabled={locked || !dirty}><Save size={15} /> Save table</button>}
@@ -314,8 +329,12 @@ function SampleTable({ project, canEdit, document, setDocument, dirty, setDirty,
       {error && <p className="field-error" role="alert">{error}</p>}
       {loadError && <ApiErrorBanner message={loadError} onRetry={() => void load()} />}
       {loading && !document && <LoadingState label="Loading samples" />}
-      {!loading && !loadError && !document && <p className="import-none">No sample table yet</p>}
-      {document && <>
+      {document && document.imports.length > 0 && <ul className="sdrf-imports" aria-label="Imported SDRF files">{document.imports.map(item => <li key={item.id}>
+        <strong>{item.filename}</strong> <span>{item.matchedRows.toLocaleString()} of {plural(item.rowCount, 'row')} matched{item.matchedRows < item.rowCount ? `, ${(item.rowCount - item.matchedRows).toLocaleString()} waiting for files` : ''}</span>
+        {canEdit && item.matchedRows < item.rowCount && <button type="button" className="icon-button" disabled={locked} onClick={() => forgetImport(item.id)} aria-label={`Stop waiting for the files of ${item.filename}`} title="Stop waiting for these files"><X size={14} /></button>}
+      </li>)}</ul>}
+      {document && document.rows.length === 0 && <p className="import-none">No runs yet</p>}
+      {document && document.rows.length > 0 && <>
         {messages.length > 0 && <section className="sdrf-problems" aria-label="Validation messages">
           <h3>{[errors > 0 && plural(errors, 'error'), messages.length > errors && plural(messages.length - errors, 'warning')].filter(Boolean).join(', ')}{document.status === 'draft' && ' at the last check'}</h3>
           <ul>{messages.slice(0, MESSAGE_LIMIT).map((message, index) => {
@@ -331,7 +350,8 @@ function SampleTable({ project, canEdit, document, setDocument, dirty, setDirty,
           editColumn={(column, value) => updateShape(current => ({ ...current, columns: current.columns.map((name, index) => index === column ? value : name) }))}
           addColumn={name => updateShape(current => ({ ...current, columns: [...current.columns, name], rows: current.rows.map(row => ({ ...row, values: [...row.values, 'not available'] })) }))}
           removeColumn={column => updateShape(current => ({ ...current, columns: current.columns.filter((_, index) => index !== column), rows: current.rows.map(row => ({ ...row, values: row.values.filter((_, index) => index !== column) })) }))}
-          addRow={() => updateShape(current => ({ ...current, rows: [...current.rows, { position: current.rows.length, values: current.columns.map(() => 'not available') }] }))}
+          fillColumn={fillColumn}
+          addSample={index => updateShape(current => ({ ...current, rows: [...current.rows.slice(0, index + 1), newSampleRow(current, index), ...current.rows.slice(index + 1)] }))}
           removeRow={row => updateShape(current => ({ ...current, rows: current.rows.filter((_, index) => index !== row).map((value, position) => ({ ...value, position })) }))} />
         {canEdit && <details className="sdrf-options"><summary>Validation options</summary>
           <fieldset disabled={locked}><legend>Templates</legend>{templates.map(template => {
@@ -342,12 +362,22 @@ function SampleTable({ project, canEdit, document, setDocument, dirty, setDirty,
         </details>}
       </>}
     </div>
-    {replacing && <ConfirmDialog title="Replace the sample table?" message={`The ${plural(document?.rows.length ?? 0, 'row')} in ${project.name} will be replaced by ${replacing.file ? replacing.file.name : 'rows generated from its runs'}.`} action="Replace table" onConfirm={() => replace(replacing.file)} onClose={() => setReplacing(undefined)} />}
   </Panel>
 }
 
-function Submission({ project, document, preview, error, detailsDirty, tableDirty, onRetry }: {
-  project: Project, document?: SdrfDocument, preview?: SubmissionPreview, error: string, detailsDirty: boolean, tableDirty: boolean, onRetry: () => void
+// Another sample in the same run, as in a TMT experiment. Only the values of the run carry over.
+function newSampleRow(document: SdrfDocument, index: number) {
+  const row = document.rows[index]
+  const values = document.columns.map((column, position) => {
+    const name = column.trim().toLowerCase()
+    if (name === 'source name' || name === 'comment[label]') return ''
+    return name.startsWith('characteristics[') || name.startsWith('factor value[') ? 'not available' : row.values[position]
+  })
+  return { position: index + 1, runId: row.runId, values }
+}
+
+function Submission({ project, preview, error, detailsDirty, tableDirty, onRetry }: {
+  project: Project, preview?: SubmissionPreview, error: string, detailsDirty: boolean, tableDirty: boolean, onRetry: () => void
 }) {
   const [busy, setBusy] = useState(false)
   const [failure, setFailure] = useState('')
@@ -367,9 +397,9 @@ function Submission({ project, document, preview, error, detailsDirty, tableDirt
   const saved = !detailsDirty && !tableDirty
   const checks = [
     { done: preview.sourceCount > 0, label: preview.sourceCount > 0 ? `${plural(preview.sourceCount, 'source file')}${preview.derivativeCount ? `, ${plural(preview.derivativeCount, 'converted file')}` : ''}, ${formatBytes(preview.totalBytes)}` : 'Add a source file' },
-    { done: document?.status === 'valid', label: document?.status === 'valid' ? 'Sample table is valid' : document ? 'Validate the sample table' : 'Add a sample table' }
+    { done: preview.sdrfStatus === 'valid', label: preview.sdrfStatus === 'valid' ? 'Sample table is valid' : 'Validate the table of all experiments' }
   ]
-  if (document) checks.push({ done: preview.unmappedRows === 0, label: preview.unmappedRows === 0 ? 'Every row is linked to a file' : `${plural(preview.unmappedRows, 'row')} not linked to a file` })
+  if (preview.unmappedRows > 0) checks.push({ done: false, label: `${plural(preview.unmappedRows, 'row')} without a file` })
   if (!saved) checks.push({ done: false, label: 'Save your changes' })
   return <Panel title="Submission">
     <div className="submission-body">

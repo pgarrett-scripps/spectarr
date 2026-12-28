@@ -5,7 +5,14 @@ All notable changes to Spectarr will be documented in this file. Releases follow
 ## 0.8.0 - 2026-12-27
 
 - Read the instrument, the acquisition date and the acquisition method (DDA, DIA or PRM) from each original file. Existing runs are read in the background after the update.
-- Write these values to the SDRF table as `comment[instrument]`, `comment[acquisition date]` and `comment[proteomics data acquisition method]`. A value that you or an imported SDRF file gave always wins. Only empty cells are filled.
+- Every project has an SDRF table that is always current. The runs and samples hold the values, and the table is written from them. Before, a project had a separate copy that uploads, moves and new samples did not update. "Generate from runs" is no longer needed.
+- Import several SDRF files into one project or experiment. Each file fills in the runs whose file names match and leaves the others alone. Rows without a file wait until it arrives. Before, a second file replaced the first.
+- Keep samples of two datasets apart when both use the same name, and give runs with the same assay name different names in a combined table.
+- View, import and download the SDRF table of a whole project or one experiment, or download it for selected runs. Downloads use the original file names. The project folder in the library has a current copy, `samples.sdrf.tsv`, with the file names used there.
+- Fill a column for all rows, or for the rows that a search found, in the sample table.
+- Write the instrument, date and method to the SDRF table as `comment[instrument]`, `comment[acquisition date]` and `comment[proteomics data acquisition method]`. A value that you or an imported SDRF file gave always wins.
+- Keep the samples and SDRF values of a run when it moves to another experiment. Before, moving a run removed them.
+- Remove `POST /projects/{id}/sdrf/generate` and the MCP tool `generate_project_sdrf`. `GET /projects/{id}/sdrf` and `get_project_sdrf` take an optional `experiment_id`.
 - Search runs by instrument, method and SDRF values such as organism, tissue, disease and label. Every word of a search must match, in any order.
 - Filter the run list by instrument and method, and show both on each run.
 - Add `spectarr find`, which searches the library from the command line. The REST API and the MCP tool `search_runs` take the same filters for instrument, method and acquisition date.

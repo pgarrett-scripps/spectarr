@@ -1,57 +1,34 @@
+"""Read, check and package SDRF tables. See sdrf_table for where the values are kept."""
 from __future__ import annotations
 
 import csv
-import hashlib
 import io
 import json
 import shutil
 import subprocess
 import tempfile
 import zipfile
-from collections import Counter, defaultdict
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
 from fastapi import HTTPException, status
-from sqlalchemy.orm import Session
 
-from . import __version__
-from .models import (
-    Artifact,
-    ArtifactRole,
-    ArtifactState,
-    Project,
-    Run,
-    RunSample,
-    Sample,
-    SdrfDocument,
-    SdrfRow,
-)
-from .run_facts import DATE_COLUMN, INSTRUMENT_COLUMN, METHOD_COLUMN, RESERVED_VALUES, refresh_run_facts, run_value, sdrf_values
+from .models import ArtifactRole, ArtifactState, Project, Run, SdrfImport
 from .sciex import is_sciex_run
+from .sdrf_table import (
+    REQUIRED_COLUMNS,
+    SDRF_VERSION,
+    Table,
+    TableRow,
+    build_table,
+    group_cells,
+    match_rows,
+    serialize_sdrf,
+    submission_filename,
+)
 from .storage import LocalArtifactStorage
 
-
-SDRF_VERSION = "v1.1.0"
-BASE_TEMPLATE = f"ms-proteomics {SDRF_VERSION}"
-REQUIRED_COLUMNS = [
-    "source name",
-    "characteristics[organism]",
-    "characteristics[organism part]",
-    "characteristics[disease]",
-    "characteristics[biological replicate]",
-    "assay name",
-    "technology type",
-    "comment[proteomics data acquisition method]",
-    "comment[label]",
-    "comment[instrument]",
-    "comment[cleavage agent details]",
-    "comment[fraction identifier]",
-    "comment[technical replicate]",
-    "comment[data file]",
-    "comment[sdrf version]",
-    "comment[sdrf template]",
-]
 COMMON_TEMPLATES = [
     {"name": "ms-proteomics", "version": SDRF_VERSION, "kind": "technology"},
     {"name": "human", "version": SDRF_VERSION, "kind": "sample"},
@@ -98,159 +75,60 @@ def parse_sdrf(content: bytes) -> tuple[list[str], list[list[str]]]:
     return columns, rows
 
 
-def serialize_sdrf(columns: list[str], rows: list[list[str]]) -> bytes:
-    output = io.StringIO(newline="")
-    writer = csv.writer(output, delimiter="\t", lineterminator="\n")
-    writer.writerow(columns)
-    writer.writerows(rows)
-    return output.getvalue().encode("utf-8")
+def table_filename(project: Project) -> str:
+    return f"{safe_name(project.name)}.sdrf.tsv"
 
 
-def document_view(document: SdrfDocument) -> dict[str, Any]:
+def table_status(project: Project, table: Table, scope: str = "") -> dict[str, Any]:
+    """Return the last check of the table if nothing changed since."""
+    check = project.sdrf_checks.get(scope, {})
+    if check.get("sha256") != table.sha256:
+        return {"status": "draft", "validation_report": {}}
+    return {"status": "valid" if check["report"]["valid"] else "invalid", "validation_report": check["report"]}
+
+
+def row_view(row: TableRow, position: int) -> dict[str, Any]:
     return {
-        "id": document.id,
-        "project_id": document.project_id,
-        "specification_version": document.specification_version,
-        "templates": document.templates,
-        "columns": document.columns,
-        "rows": [
-            {
-                "id": row.id,
-                "position": row.position,
-                "values": row.values,
-                "sample_id": row.sample_id,
-                "run_id": row.run_id,
-                "artifact_id": row.artifact_id,
-            }
-            for row in document.rows
-        ],
-        "status": document.status,
-        "revision": document.revision,
-        "source_filename": document.source_filename,
-        "content_sha256": document.content_sha256,
-        "validation_engine": document.validation_engine,
-        "validation_report": document.validation_report,
-        "created_at": document.created_at,
-        "updated_at": document.updated_at,
+        "id": row.id,
+        "position": position,
+        "values": row.values,
+        "sample_id": row.sample.id if row.sample else None,
+        "run_id": row.run.id,
+        "artifact_id": row.artifact_id,
     }
 
 
-def replace_document(
-    session: Session,
-    project: Project,
-    columns: list[str],
-    rows: list[list[str]],
-    templates: list[str] | None = None,
-    source_filename: str | None = None,
-    synchronize: bool = True,
-) -> SdrfDocument:
-    document = project.sdrf_document
-    if document is None:
-        document = SdrfDocument(project=project)
-        session.add(document)
-        session.flush()
-    else:
-        document.rows.clear()
-        session.flush()
-        document.revision += 1
-    document.columns = columns
-    document.templates = templates or templates_from_table(columns, rows) or [BASE_TEMPLATE]
-    document.specification_version = version_from_table(columns, rows) or SDRF_VERSION
-    document.source_filename = source_filename
-    document.status = "draft"
-    document.validation_engine = None
-    document.validation_report = {}
-    encoded = serialize_sdrf(columns, rows)
-    document.content_sha256 = hashlib.sha256(encoded).hexdigest()
-    mapped = map_rows(session, project, columns, rows, synchronize=synchronize)
-    document.rows = [
-        SdrfRow(
-            position=index,
-            values=values,
-            sample_id=links.get("sample_id"),
-            run_id=links.get("run_id"),
-            artifact_id=links.get("artifact_id"),
-        )
-        for index, (values, links) in enumerate(zip(rows, mapped, strict=True))
-    ]
-    session.commit()
-    session.refresh(document)
-    return document
-
-
-def generate_document(session: Session, project: Project) -> SdrfDocument:
-    runs = [run for experiment in project.experiments for run in experiment.runs]
-    max_associated = max((len(source_files(run)) - 1 for run in runs), default=0)
-    columns = list(REQUIRED_COLUMNS)
-    for _ in range(max_associated):
-        columns.append("comment[associated data file]")
-    for run in runs:
-        refresh_run_facts(run)
-    if any(run.acquired_at for run in runs):
-        columns.append(DATE_COLUMN)
-    columns.append("comment[sdrf annotation tool]")
-    rows: list[list[str]] = []
-    for run in sorted(runs, key=lambda item: (item.experiment.name.casefold(), item.name.casefold(), item.id)):
-        files = source_files(run)
-        facts = sdrf_values(run)
-        associations = run.sample_links
-        if not associations and run.sample:
-            associations = [
-                RunSample(run=run, sample=run.sample, position=0, label="label free sample", role="analyte")
-            ]
-        if not associations:
-            associations = [None]
-        for association in associations:
-            sample = association.sample if association else None
-            values = {
-                "source name": sample.name if sample else f"unassigned_{run.id[:8]}",
-                "characteristics[organism]": sample_value(sample, "characteristics[organism]", "organism"),
-                "characteristics[organism part]": sample_value(
-                    sample, "characteristics[organism part]", "organism_part", "tissue"
+def table_view(project: Project, table: Table, imports: list[SdrfImport], runs: list[Run], scope: str = "") -> dict[str, Any]:
+    """Describe a table. The imports are compared with all runs of the project, also when the table shows fewer."""
+    return {
+        "project_id": project.id,
+        "experiment_id": scope or None,
+        "templates": table.templates,
+        "columns": table.columns,
+        "rows": [row_view(row, position) for position, row in enumerate(table.rows)],
+        "filename": table_filename(project),
+        "content_sha256": table.sha256,
+        "imports": [
+            {
+                "id": item.id,
+                "filename": item.filename,
+                "experiment_id": item.experiment_id,
+                "row_count": len(item.rows),
+                "matched_rows": sum(
+                    run is not None for run in match_rows(
+                        [run for run in runs if item.experiment_id in (None, run.experiment_id)],
+                        [group_cells(item.columns, row) for row in item.rows],
+                    )
                 ),
-                "characteristics[disease]": sample_value(sample, "characteristics[disease]", "disease"),
-                "characteristics[biological replicate]": sample_value(
-                    sample, "characteristics[biological replicate]", "biological_replicate", default="1"
-                ),
-                "assay name": run.name,
-                "technology type": run_value(
-                    run, "technology_type", default="proteomic profiling by mass spectrometry"
-                ),
-                METHOD_COLUMN: facts.get(METHOD_COLUMN, "not available"),
-                "comment[label]": association.label if association else "label free sample",
-                INSTRUMENT_COLUMN: facts.get(INSTRUMENT_COLUMN, "not available"),
-                "comment[cleavage agent details]": sample_value(
-                    sample, "comment[cleavage agent details]", "cleavage_agent"
-                ),
-                "comment[fraction identifier]": run_value(
-                    run, "comment[fraction identifier]", "fraction_identifier", default="1"
-                ),
-                "comment[technical replicate]": run_value(
-                    run, "comment[technical replicate]", "technical_replicate", default="1"
-                ),
-                "comment[data file]": files[0] if files else "not available",
-                "comment[sdrf version]": SDRF_VERSION,
-                "comment[sdrf template]": BASE_TEMPLATE,
-                "comment[sdrf annotation tool]": f"Spectarr v{__version__}",
+                "created_at": item.created_at,
             }
-            row = [values.get(column, "not available") for column in REQUIRED_COLUMNS]
-            row.extend([*files[1:], *["not applicable"] * (max_associated - len(files[1:]))])
-            if DATE_COLUMN in columns:
-                row.append(facts.get(DATE_COLUMN, "not available"))
-            row.append(values["comment[sdrf annotation tool]"])
-            rows.append(row)
-    return replace_document(
-        session,
-        project,
-        columns,
-        rows,
-        templates=[BASE_TEMPLATE],
-        source_filename=f"{safe_name(project.name)}.sdrf.tsv",
-        synchronize=True,
-    )
+            for item in imports
+        ],
+        **table_status(project, table, scope),
+    }
 
 
-def validate_document(document: SdrfDocument, ontology: bool = False) -> dict[str, Any]:
+def validate_document(document: Table, ontology: bool = False) -> dict[str, Any]:
     report = structural_validation(document.columns, [row.values for row in document.rows])
     official = official_validation(document, ontology)
     report["messages"].extend(official["messages"])
@@ -321,7 +199,7 @@ def structural_validation(columns: list[str], rows: list[list[str]]) -> dict[str
     return {"engine": "spectarr-structural", "messages": messages}
 
 
-def official_validation(document: SdrfDocument, ontology: bool) -> dict[str, Any]:
+def official_validation(document: Table, ontology: bool) -> dict[str, Any]:
     executable = shutil.which("parse_sdrf")
     if executable is None:
         return {
@@ -368,111 +246,9 @@ def official_validation(document: SdrfDocument, ontology: bool) -> dict[str, Any
     return {"engine": "sdrf-pipelines", "messages": messages}
 
 
-def map_rows(
-    session: Session,
-    project: Project,
-    columns: list[str],
-    rows: list[list[str]],
-    synchronize: bool,
-) -> list[dict[str, str | None]]:
-    normalized = [column.casefold().strip() for column in columns]
-    source_position = first_position(normalized, "source name")
-    assay_position = first_position(normalized, "assay name")
-    file_position = first_position(normalized, "comment[data file]")
-    label_position = first_position(normalized, "comment[label]")
-    project_runs = [run for experiment in project.experiments for run in experiment.runs]
-    runs_by_assay = unique_index(project_runs, lambda run: run.name)
-    artifacts = [artifact for run in project_runs for artifact in run.artifacts if is_ready_source(artifact)]
-    artifacts_by_name = unique_index(artifacts, lambda artifact: submission_filename(artifact))
-    artifacts_by_original = unique_index(artifacts, lambda artifact: artifact.original_filename)
-    samples = [sample for experiment in project.experiments for sample in experiment.samples]
-    samples_by_name = unique_index(samples, lambda sample: sample.name)
-    samples_by_experiment = {(sample.experiment_id, sample.name): sample for sample in samples}
-    known_names = {sample.name for sample in samples}
-    mapped_runs: set[str] = set()
-    mapped: list[dict[str, str | None]] = []
-    pending_links: list[tuple[Run, Sample, str, dict[str, str]]] = []
-    for row in rows:
-        assay_name = value_at(row, assay_position)
-        filename = value_at(row, file_position)
-        run = runs_by_assay.get(assay_name)
-        artifact = artifacts_by_name.get(filename) or artifacts_by_original.get(filename)
-        if run is None and artifact is not None:
-            run = artifact.run
-        source_name = value_at(row, source_position)
-        # Sample names are unique only within an experiment, so prefer the run's own.
-        sample = samples_by_experiment.get((run.experiment_id, source_name)) if run is not None else None
-        sample = sample or samples_by_name.get(source_name)
-        if sample is None and run is not None and source_name and source_name not in RESERVED_VALUES:
-            sample_metadata = {
-                normalized[index]: value
-                for index, value in enumerate(row)
-                if normalized[index].startswith("characteristics[")
-            }
-            sample = Sample(
-                experiment=run.experiment,
-                name=source_name,
-                metadata_json=sample_metadata,
-            )
-            session.add(sample)
-            session.flush()
-            samples_by_experiment[(run.experiment_id, source_name)] = sample
-            if source_name not in known_names:
-                samples_by_name[source_name] = sample
-                known_names.add(source_name)
-        if run is not None:
-            mapped_runs.add(run.id)
-            comments = {
-                normalized[index]: value
-                for index, value in enumerate(row)
-                if normalized[index].startswith("comment[") and value
-            }
-            run.metadata_json = {**run.metadata_json, "sdrf": comments}
-            refresh_run_facts(run)
-        if run is not None and sample is not None:
-            label = value_at(row, label_position) or "label free sample"
-            link_metadata = {
-                normalized[index]: value
-                for index, value in enumerate(row)
-                if normalized[index].startswith("factor value[") or normalized[index] == "characteristics[pooled sample]"
-            }
-            pending_links.append((run, sample, label, link_metadata))
-        mapped.append(
-            {
-                "sample_id": sample.id if sample else None,
-                "run_id": run.id if run else None,
-                "artifact_id": artifact.id if artifact else None,
-            }
-        )
-    if synchronize and mapped_runs:
-        affected_runs = [run for run in project_runs if run.id in mapped_runs]
-        for run in affected_runs:
-            run.sample_links.clear()
-            run.sample = None
-        session.flush()
-        positions: defaultdict[str, int] = defaultdict(int)
-        seen: set[tuple[str, str, str]] = set()
-        for run, sample, label, metadata in pending_links:
-            key = (run.id, sample.id, label)
-            if key in seen:
-                continue
-            seen.add(key)
-            session.add(
-                RunSample(
-                    run=run,
-                    sample=sample,
-                    label=label,
-                    position=positions[run.id],
-                    metadata_json=metadata,
-                )
-            )
-            positions[run.id] += 1
-            if positions[run.id] == 1:
-                run.sample = sample
-    return mapped
-
-
 def submission_preview(project: Project) -> dict[str, Any]:
+    table = build_table(run for experiment in project.experiments for run in experiment.runs)
+    sdrf_status = table_status(project, table)["status"] if table.rows else "missing"
     artifacts = [
         artifact
         for experiment in project.experiments
@@ -483,25 +259,22 @@ def submission_preview(project: Project) -> dict[str, Any]:
     ]
     sources = [artifact for artifact in artifacts if artifact.role == ArtifactRole.SOURCE]
     derivatives = [artifact for artifact in artifacts if artifact.role == ArtifactRole.DERIVED]
-    document = project.sdrf_document
     return {
         "project_id": project.id,
         "source_count": len(sources),
         "derivative_count": len(derivatives),
         "total_bytes": sum(artifact.byte_size for artifact in artifacts),
-        "sdrf_status": document.status if document else "missing",
-        "sdrf_revision": document.revision if document else None,
-        "mapped_rows": sum(bool(row.artifact_id) for row in document.rows) if document else 0,
-        "unmapped_rows": sum(not row.artifact_id for row in document.rows) if document else 0,
-        "ready": bool(document and document.status == "valid" and sources),
+        "sdrf_status": sdrf_status,
+        "mapped_rows": sum(bool(row.artifact_id) for row in table.rows),
+        "unmapped_rows": sum(not row.artifact_id for row in table.rows),
+        "ready": bool(sources) and sdrf_status == "valid",
     }
 
 
 def build_submission_zip(project: Project, storage: LocalArtifactStorage) -> Path:
-    document = project.sdrf_document
-    if document is None:
-        raise HTTPException(status.HTTP_409_CONFLICT, "Generate or import SDRF metadata first")
-    if document.status != "valid":
+    runs = [run for experiment in project.experiments for run in experiment.runs]
+    table = build_table(runs, library=True)
+    if table_status(project, build_table(runs))["status"] != "valid":
         raise HTTPException(status.HTTP_409_CONFLICT, "SDRF metadata must pass validation before export")
     handle = tempfile.NamedTemporaryFile(prefix="spectarr-submission-", suffix=".zip", delete=False)
     path = Path(handle.name)
@@ -518,8 +291,8 @@ def build_submission_zip(project: Project, storage: LocalArtifactStorage) -> Pat
     checksums: list[str] = []
     used_names: set[str] = set()
     with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_STORED, allowZip64=True) as archive:
-        sdrf_name = document.source_filename or f"{safe_name(project.name)}.sdrf.tsv"
-        archive.writestr(sdrf_name, serialize_sdrf(document.columns, [row.values for row in document.rows]))
+        sdrf_name = table_filename(project)
+        archive.writestr(sdrf_name, table.encode())
         for artifact in artifacts:
             filename = submission_filename(artifact)
             if filename in used_names:
@@ -573,9 +346,8 @@ def build_submission_zip(project: Project, storage: LocalArtifactStorage) -> Pat
                     },
                     "sdrf": {
                         "filename": sdrf_name,
-                        "revision": document.revision,
-                        "sha256": document.content_sha256,
-                        "templates": document.templates,
+                        "sha256": table.sha256,
+                        "templates": table.templates,
                     },
                     "files": manifest,
                 },
@@ -587,93 +359,8 @@ def build_submission_zip(project: Project, storage: LocalArtifactStorage) -> Pat
     return path
 
 
-def is_ready_source(artifact: Artifact) -> bool:
-    return artifact.role == ArtifactRole.SOURCE and artifact.state == ArtifactState.READY
-
-
 def enum_value(value: Any) -> str:
     return str(getattr(value, "value", value))
-
-
-def source_priority(filename: str) -> tuple[int, str]:
-    lower = filename.casefold()
-    sidecar = lower.endswith((".wiff.scan", ".scan", ".idx"))
-    return (1 if sidecar else 0, lower)
-
-
-def source_files(run: Run) -> list[str]:
-    """Name every original file of a run, with the file that software opens first."""
-    names: list[str] = []
-    sources = [artifact for artifact in run.artifacts if is_ready_source(artifact)]
-    for artifact in sorted(sources, key=lambda item: source_priority(item.original_filename)):
-        names.append(submission_filename(artifact))
-        if is_sciex_run(artifact):
-            names.extend(
-                item["path"] for item in artifact.bundle_manifest["files"]
-                if item["path"].casefold() != artifact.original_filename.casefold()
-            )
-    return names
-
-
-def submission_filename(artifact: Artifact | None) -> str:
-    if artifact is None:
-        return "not available"
-    if is_sciex_run(artifact):
-        return artifact.original_filename
-    return Path(artifact.library_path).name if artifact.library_path else Path(artifact.original_filename).name
-
-
-def sample_value(sample: Sample | None, *keys: str, default: str = "not available") -> str:
-    if sample is None:
-        return default
-    for key in keys:
-        value = sample.metadata_json.get(key)
-        if value not in (None, ""):
-            return str(value)
-    return default
-
-
-def fill_blank_cells(run: Run) -> None:
-    """Put values read from the original file into the project's SDRF table where it has none."""
-    document = run.experiment.project.sdrf_document
-    if document is None:
-        return
-    positions = {column.casefold().strip(): index for index, column in enumerate(document.columns)}
-    changed = False
-    for row in document.rows:
-        if row.run_id != run.id:
-            continue
-        values = list(row.values)
-        for column, value in sdrf_values(run).items():
-            if column in positions and values[positions[column]] in ("", "not available"):
-                values[positions[column]] = value
-        if values != row.values:
-            row.values = values
-            changed = True
-    if changed:
-        document.revision += 1
-        document.status = "draft"
-        document.validation_engine = None
-        document.validation_report = {}
-        document.content_sha256 = hashlib.sha256(serialize_sdrf(document.columns, [row.values for row in document.rows])).hexdigest()
-
-
-def templates_from_table(columns: list[str], rows: list[list[str]]) -> list[str]:
-    positions = [
-        index for index, column in enumerate(columns) if column.casefold().strip() == "comment[sdrf template]"
-    ]
-    values: list[str] = []
-    for row in rows:
-        for position in positions:
-            value = row[position].strip()
-            if value and value not in values:
-                values.append(value)
-    return values
-
-
-def version_from_table(columns: list[str], rows: list[list[str]]) -> str | None:
-    position = first_position([column.casefold().strip() for column in columns], "comment[sdrf version]")
-    return value_at(rows[0], position) if rows else None
 
 
 def first_position(columns: list[str], name: str) -> int | None:
@@ -681,17 +368,6 @@ def first_position(columns: list[str], name: str) -> int | None:
         return columns.index(name)
     except ValueError:
         return None
-
-
-def value_at(row: list[str], position: int | None) -> str:
-    return row[position].strip() if position is not None and position < len(row) else ""
-
-
-def unique_index(values: list[Any], key) -> dict[str, Any]:
-    grouped: defaultdict[str, list[Any]] = defaultdict(list)
-    for value in values:
-        grouped[str(key(value))].append(value)
-    return {name: items[0] for name, items in grouped.items() if name and len(items) == 1}
 
 
 def message(

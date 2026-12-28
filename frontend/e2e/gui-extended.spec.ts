@@ -65,7 +65,6 @@ test('webhook creation, copying, failed updates, retry, toggle, and deletion', a
 test('downloads a validated repository package and verifies its source and checksums', async ({ page }, testInfo) => {
   const { project } = await fixture(page)
   await page.goto(`/projects/${project.id}/metadata`)
-  await page.getByRole('button', { name: 'Generate from runs' }).click()
   await expect(page.getByLabel('Row 1, source name, column 1', { exact: true })).toBeVisible()
   for (const [name, value] of [
     ['Row 1, characteristics[organism], column 2', 'homo sapiens'],

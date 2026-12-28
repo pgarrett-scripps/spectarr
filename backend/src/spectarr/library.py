@@ -16,6 +16,7 @@ from .models import Artifact, ArtifactRole, ArtifactState, Project, Run
 from .storage import LocalArtifactStorage
 from .library_publication import LibraryPublication, sync_directory
 from .run_summary import run_metadata, select_run_extraction, summary_basis
+from .sdrf_table import Table, build_table, project_runs
 
 
 LIBRARY_SCHEMA = "spectarr.library/v2"
@@ -331,7 +332,19 @@ class LibraryMaterializer:
         }
         return self.storage.write_library_json(self.run_manifest_key(run), payload)
 
+    def write_project_sdrf(self, project: Project) -> Table:
+        """Write the SDRF table of a project next to its files."""
+        session = object_session(project)
+        table = build_table(project_runs(session, project.id) if session else [], library=True)
+        key = (self.project_directory(project) / "samples.sdrf.tsv").as_posix()
+        if table.rows:
+            self.storage.write_library_bytes(key, table.encode())
+        elif self.storage.resolve_library(key).is_file():
+            self.storage.remove_library_key(key)
+        return table
+
     def write_project_manifest(self, project: Project) -> Path:
+        table = self.write_project_sdrf(project)
         project_directory = self.project_directory(project)
         experiments = sorted(project.experiments, key=lambda item: (item.name.casefold(), item.id))
         runs = sorted(
@@ -356,16 +369,7 @@ class LibraryMaterializer:
                 "path": project_directory.as_posix(),
                 "metadata": project.metadata_json,
             },
-            "sdrf": (
-                {
-                    "status": project.sdrf_document.status,
-                    "revision": project.sdrf_document.revision,
-                    "filename": project.sdrf_document.source_filename,
-                    "sha256": project.sdrf_document.content_sha256,
-                }
-                if project.sdrf_document
-                else None
-            ),
+            "sdrf": {"filename": "samples.sdrf.tsv", "sha256": table.sha256} if table.rows else None,
             "naming": {
                 "project_template": self.storage.project_template,
                 "filename_template": self.storage.filename_template,

@@ -147,14 +147,13 @@ class SpectarrMcpServer:
             value = self.api.get(f"/api/v1/artifacts/{artifact_id}/access")
         elif name == "get_project_sdrf":
             project_id = self._required_id(arguments, "project_id")
-            value = self.api.get(f"/api/v1/projects/{project_id}/sdrf")
+            query = {}
+            if arguments.get("experiment_id"):
+                query["experiment_id"] = self._required_id(arguments, "experiment_id")
+            value = self.api.get(f"/api/v1/projects/{project_id}/sdrf", query)
         elif name == "get_submission_readiness":
             project_id = self._required_id(arguments, "project_id")
             value = self.api.get(f"/api/v1/projects/{project_id}/submission/preview")
-        elif name == "generate_project_sdrf":
-            self._require_write(arguments)
-            project_id = self._required_id(arguments, "project_id")
-            value = self.api.post(f"/api/v1/projects/{project_id}/sdrf/generate", {})
         elif name == "validate_project_sdrf":
             self._require_write(arguments)
             project_id = self._required_id(arguments, "project_id")

@@ -1,13 +1,12 @@
 import { useState } from 'react'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, expect, it, vi } from 'vitest'
 import type { SdrfDocument, SdrfValidationReport } from '../types'
 import { SdrfEditor, type SdrfCell } from './SdrfEditor'
 
 const fixture = (): SdrfDocument => ({
-  id: 'sdrf', projectId: 'project', specificationVersion: '1.0', templates: [], revision: 1,
-  status: 'draft', createdAt: '', updatedAt: '',
+  projectId: 'project', templates: [], status: 'draft', filename: 'study.sdrf.tsv', imports: [],
   columns: ['source name', 'characteristics[organism]', 'comment[data file]', 'comment[associated file]', 'comment[associated file]'],
   rows: Array.from({ length: 30 }, (_, index) => ({ id: `row-${index}`, position: index, runId: `run-${index}`, values: [`sample-${index}`, 'human', `run-${index}.raw`, 'first.txt', 'second.txt'] }))
 })
@@ -17,16 +16,17 @@ function setup({ readOnly = false, focus, validation }: { readOnly?: boolean, fo
   const changed = vi.fn()
   const addColumn = vi.fn()
   const removeColumn = vi.fn()
+  const fillColumn = vi.fn()
   function Harness() {
     const [document, setDocument] = useState(fixture)
     return <MemoryRouter><SdrfEditor document={document} readOnly={readOnly} disabled={false} focus={focus} validation={validation} editCell={(row, column, value) => {
       const next = { ...document, rows: document.rows.map((item, index) => index === row ? { ...item, values: item.values.map((cell, position) => position === column ? value : cell) } : item) }
       changed(next)
       setDocument(next)
-    }} editColumn={vi.fn()} addColumn={addColumn} removeColumn={removeColumn} addRow={() => setDocument({ ...document, rows: [...document.rows, { position: document.rows.length, values: document.columns.map(() => 'not available') }] })} removeRow={index => setDocument({ ...document, rows: document.rows.filter((_, position) => position !== index) })} /></MemoryRouter>
+    }} editColumn={vi.fn()} addColumn={addColumn} removeColumn={removeColumn} fillColumn={fillColumn} addSample={index => setDocument({ ...document, rows: [...document.rows.slice(0, index + 1), { position: index + 1, runId: document.rows[index].runId, values: ['', ...document.rows[index].values.slice(1)] }, ...document.rows.slice(index + 1)] })} removeRow={index => setDocument({ ...document, rows: document.rows.filter((_, position) => position !== index) })} /></MemoryRouter>
   }
   render(<Harness />)
-  return { changed, addColumn, removeColumn }
+  return { changed, addColumn, removeColumn, fillColumn }
 }
 
 it('edits a duplicate column in a found row without changing mapping or the other duplicate', () => {
@@ -58,23 +58,35 @@ it('lets viewers page and search while edits stay unavailable', () => {
   expect(screen.queryByLabelText('Row 30, source name, column 1')).not.toBeInTheDocument()
   fireEvent.click(screen.getByRole('button', { name: 'Next page' }))
   expect(screen.getByLabelText('Row 30, source name, column 1')).toHaveAttribute('readonly')
-  expect(screen.queryByRole('button', { name: 'Add row' })).not.toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: 'Add a sample to the run in row 30' })).not.toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: 'Fill' })).not.toBeInTheDocument()
   expect(screen.queryByRole('button', { name: 'Columns' })).not.toBeInTheDocument()
   expect(screen.queryByRole('button', { name: 'Remove SDRF row 30' })).not.toBeInTheDocument()
 })
 
-it('focuses a new row and asks before removing one', async () => {
+it('adds a second sample to a run and only then offers to remove one', async () => {
   setup()
-  fireEvent.click(screen.getByRole('button', { name: 'Add row' }))
-  expect(screen.getByLabelText('Row 31, source name, column 1')).toHaveValue('not available')
-  expect(screen.getByLabelText('Row 31, source name, column 1')).toHaveFocus()
-  fireEvent.click(screen.getByRole('button', { name: 'Remove SDRF row 30' }))
-  expect(screen.getByRole('dialog', { name: 'Remove row 30, sample-29?' })).toBeInTheDocument()
-  expect(screen.getByLabelText('Row 30, source name, column 1')).toHaveValue('sample-29')
+  expect(screen.queryByRole('button', { name: 'Remove SDRF row 2' })).not.toBeInTheDocument()
+  fireEvent.click(screen.getByRole('button', { name: 'Add a sample to the run in row 2' }))
+  expect(screen.getByLabelText('Row 3, source name, column 1')).toHaveValue('')
+  expect(screen.getByLabelText('Row 3, source name, column 1')).toHaveFocus()
+  fireEvent.click(screen.getByRole('button', { name: 'Remove SDRF row 2' }))
+  expect(screen.getByRole('dialog', { name: 'Remove row 2, sample-1?' })).toBeInTheDocument()
   fireEvent.click(screen.getByRole('button', { name: 'Remove row' }))
   await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
-  expect(screen.getByLabelText('Row 30, source name, column 1')).toHaveValue('not available')
-  expect(screen.queryByLabelText('Row 31, source name, column 1')).not.toBeInTheDocument()
+  expect(screen.getByLabelText('Row 2, source name, column 1')).toHaveValue('')
+  expect(screen.queryByRole('button', { name: 'Remove SDRF row 2' })).not.toBeInTheDocument()
+})
+
+it('fills a column for the rows that a search found', () => {
+  const { fillColumn } = setup()
+  fireEvent.change(screen.getByLabelText('Search samples'), { target: { value: 'sample-2' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Fill' }))
+  const dialog = screen.getByRole('dialog', { name: 'Fill 11 found rows' })
+  expect(screen.queryByRole('option', { name: 'data file' })).not.toBeInTheDocument()
+  fireEvent.change(screen.getByLabelText('Value'), { target: { value: 'homo sapiens' } })
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Fill' }))
+  expect(fillColumn).toHaveBeenCalledWith(1, 'homo sapiens', [2, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29])
 })
 
 it('shows an empty search result and restores the rows when it is cleared', () => {

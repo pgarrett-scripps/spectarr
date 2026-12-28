@@ -1,18 +1,17 @@
-"""Preview repository SDRF and append rows only for the acquired files."""
+"""Preview repository SDRF and use its rows for the acquired files."""
 from __future__ import annotations
 
 import hashlib
-from collections import Counter, defaultdict
+from collections import defaultdict
 from pathlib import PurePosixPath
 
 from fastapi import HTTPException
-from sqlalchemy import select
 
 from . import pride
 from .library import LibraryMaterializer
-from .models import RunSample, Sample, SdrfDocument, SdrfRow
-from .run_facts import RESERVED_VALUES, refresh_run_facts
-from .sdrf import BASE_TEMPLATE, parse_sdrf, serialize_sdrf
+from .run_facts import RESERVED_VALUES
+from .sdrf import parse_sdrf
+from .sdrf_table import Changes, dataset_name, group_cells, store_rows
 
 MAX_SDRF_BYTES = 5 * 1024 * 1024
 
@@ -80,92 +79,22 @@ def subset(document, file_id):
             "rows": [document["rows"][index] for index in indices], "source_rows": [index + 2 for index in indices]}
 
 
-def column_keys(columns):
-    counts = Counter()
-    keys = []
-    for column in columns:
-        name = column.casefold().strip()
-        keys.append((name, counts[name]))
-        counts[name] += 1
-    return keys
-
-
 def apply(session, artifact, snapshot, storage):
     if not snapshot:
         return
-    if artifact.metadata_json.get("sdrf_import"):
-        materializer = LibraryMaterializer(storage)
-        materializer.write_project_manifest(artifact.run.experiment.project)
-        materializer.materialize_artifact(artifact)
-        return
     run = artifact.run
-    project = run.experiment.project
-    document = project.sdrf_document
-    if document is None:
-        document = SdrfDocument(project=project, columns=[], templates=[BASE_TEMPLATE],
-                                source_filename=snapshot["filename"], revision=0)
-        session.add(document)
-        session.flush()
-    old_keys = column_keys(document.columns)
-    incoming_keys = column_keys(snapshot["columns"])
-    merged_columns = list(document.columns)
-    merged_keys = list(old_keys)
-    for key, column in zip(incoming_keys, snapshot["columns"], strict=True):
-        if key not in merged_keys:
-            merged_keys.append(key)
-            merged_columns.append(column)
-    positions = {key: index for index, key in enumerate(merged_keys)}
-    if len(merged_columns) != len(document.columns):
-        for row in document.rows:
-            row.values = row.values + ["not available"] * (len(merged_columns) - len(row.values))
-    document.columns = merged_columns
-    normalized = [column.casefold().strip() for column in snapshot["columns"]]
-    source_column = normalized.index("source name")
-    label_column = normalized.index("comment[label]") if "comment[label]" in normalized else None
-    run.sample_links.clear()
-    run.sample = None
-    session.flush()
-    links = set()
-    next_position = max((row.position for row in document.rows), default=-1) + 1
-    for offset, values in enumerate(snapshot["rows"]):
-        name = values[source_column]
-        sample = session.scalar(select(Sample).where(Sample.experiment_id == run.experiment_id, Sample.name == name))
-        characteristics = {column: values[i] for i, column in enumerate(normalized) if column.startswith("characteristics[")}
-        if sample is None:
-            sample = Sample(experiment_id=run.experiment_id, name=name, metadata_json=characteristics)
-            session.add(sample)
-            session.flush()
-        else:
-            # Keep existing sample annotations when the repository disagrees.
-            sample.metadata_json = {**characteristics, **sample.metadata_json}
-        label = (values[label_column] if label_column is not None else "") or "label free sample"
-        key = (sample.id, label)
-        if key not in links:
-            session.add(RunSample(run_id=run.id, sample_id=sample.id, label=label, position=len(links),
-                                  metadata_json={column: values[i] for i, column in enumerate(normalized) if column.startswith("factor value[")}))
-            links.add(key)
-        aligned = ["not available"] * len(merged_columns)
-        for key, value in zip(incoming_keys, values, strict=True):
-            aligned[positions[key]] = value
-        document.rows.append(SdrfRow(position=next_position + offset, values=aligned, run_id=run.id,
-                                    artifact_id=artifact.id, sample_id=sample.id))
-    if len({sample_id for sample_id, _ in links}) == 1:
-        run.sample_id = next(iter(links))[0]
-    run.metadata_json = {**run.metadata_json, "sdrf": {
-        column: snapshot["rows"][0][i] for i, column in enumerate(normalized) if column.startswith("comment[")
-    }}
-    refresh_run_facts(run)
-    artifact.metadata_json = {**artifact.metadata_json, "sdrf_import": {
-        "filename": snapshot["filename"], "sha256": snapshot["sha256"], "url": snapshot["url"],
-        "source_rows": snapshot["source_rows"], "imported_rows": len(snapshot["rows"]),
-    }}
-    document.revision += 1
-    document.status = "draft"
-    document.validation_engine = None
-    document.validation_report = {}
-    document.content_sha256 = hashlib.sha256(serialize_sdrf(document.columns, [row.values for row in document.rows])).hexdigest()
-    session.commit()
-    session.expire(run, ["sample_links", "sample", "samples"])
+    if not artifact.metadata_json.get("sdrf_import"):
+        cells = [group_cells(snapshot["columns"], row) for row in snapshot["rows"]]
+        dataset = artifact.metadata_json.get("accession") or dataset_name(cells[0], snapshot["filename"])
+        # Keep existing sample annotations when the repository disagrees.
+        store_rows(session, run, cells, Changes(keep=True), dataset)
+        run.metadata_json = {**run.metadata_json, "sdrf_import": {"filename": snapshot["filename"], "dataset": dataset}}
+        artifact.metadata_json = {**artifact.metadata_json, "sdrf_import": {
+            "filename": snapshot["filename"], "sha256": snapshot["sha256"], "url": snapshot["url"],
+            "source_rows": snapshot["source_rows"], "imported_rows": len(snapshot["rows"]),
+        }}
+        session.commit()
+        session.expire(run, ["sample_links", "sample", "samples"])
     materializer = LibraryMaterializer(storage)
-    materializer.write_project_manifest(project)
+    materializer.write_project_manifest(run.experiment.project)
     materializer.materialize_artifact(artifact)

@@ -1531,6 +1531,19 @@ td .status-processing, td .status-running { padding-left: 0 }
 .sdrf-notice { font-size: 13px }
 .sdrf-notice:empty { display: none }
 .sdrf-panel-body > .field-error { margin: 0 0 12px }
+.sdrf-imports { margin: 0 0 14px }
+.sdrf-imports { padding: 0 }
+.sdrf-imports { list-style: none }
+.sdrf-imports { color: var(--muted) }
+.sdrf-imports { font-size: 13px }
+.sdrf-imports li { display: flex }
+.sdrf-imports li { flex-wrap: wrap }
+.sdrf-imports li { align-items: center }
+.sdrf-imports li { gap: 8px }
+.sdrf-imports li { min-height: 28px }
+.sdrf-imports strong { color: var(--text) }
+.sdrf-imports strong { font-weight: 500 }
+.sdrf-imports strong { overflow-wrap: anywhere }
 .sdrf-problems { margin-bottom: 18px }
 .sdrf-problems { border: 1px solid var(--border-soft) }
 .sdrf-problems { border-radius: 4px }

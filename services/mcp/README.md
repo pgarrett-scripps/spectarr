@@ -35,7 +35,7 @@ For the container endpoint at `http://localhost:8001/mcp`, set `SPECTARR_MCP_TRA
 
 The server has no direct database or filesystem access. This keeps it compatible with future Spectarr API versions and separate search applications.
 
-SDRF resources expose each project document and repository submission readiness. Read tools return the exact ordered table and mapping state. Write mode adds confirmed tools for regenerating SDRF from current project data and validating it with optional ontology checks.
+SDRF resources expose the current table of each project and repository submission readiness. `get_project_sdrf` returns the table of a project or one of its experiments, with the run and sample of every row. Write mode adds a confirmed tool for validating it with optional ontology checks.
 
 Audit status and some agent administration views require an API token with admin scope. Other read and write operations remain subject to the backend scopes associated with `SPECTARR_API_KEY`.
 

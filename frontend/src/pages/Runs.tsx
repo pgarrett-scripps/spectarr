@@ -12,6 +12,7 @@ import { ApiErrorBanner, EmptyState, LoadingState, PageHeader } from '../compone
 import { Pager } from '../components/Pager'
 import { ProjectHeader } from '../components/ProjectHeader'
 import { importRunPath, runPath } from '../navigation'
+import { saveBlob } from '../saveBlob'
 import type { Project } from '../types'
 
 const PAGE_SIZE = 50
@@ -139,16 +140,20 @@ function RunList({ projectId, inbox }: { projectId: string, inbox: boolean }) {
         ...runs.map(run => [run.name, run.projectName, run.experimentName, run.sampleName, run.instrument, run.acquisitionMethod ?? '', run.sourceFormat, run.sizeBytes, run.acquiredAt ?? '', run.importedAt])
       ]
       const csv = rows.map(row => row.map(quote).join(',')).join('\n')
-      const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv' }))
-      const anchor = document.createElement('a')
-      anchor.href = url
-      anchor.download = 'spectarr-runs.csv'
-      document.body.append(anchor)
-      anchor.click()
-      anchor.remove()
-      window.setTimeout(() => URL.revokeObjectURL(url), 0)
+      saveBlob(new Blob([csv], { type: 'text/csv' }), 'spectarr-runs.csv')
     } catch (reason) {
       setExportError(reason instanceof Error ? reason.message : 'Could not export runs')
+    } finally {
+      setExporting(false)
+    }
+  }
+  const exportSdrf = async () => {
+    setExporting(true)
+    setExportError(null)
+    try {
+      saveBlob(await api.downloadRunsSdrf(selectedRuns.map(run => run.id)), 'runs.sdrf.tsv')
+    } catch (reason) {
+      setExportError(reason instanceof Error ? reason.message : 'Could not export the SDRF file')
     } finally {
       setExporting(false)
     }
@@ -178,6 +183,7 @@ function RunList({ projectId, inbox }: { projectId: string, inbox: boolean }) {
         <span className="selection-count" role="status">{selectedRuns.length} selected</span>
         {!inbox && <button className="button button-secondary" onClick={() => setConverting({ scopeType: 'runs', scopeIds: selectedRuns.map(run => run.id), label: selectedRuns.length === 1 ? selectedRuns[0].name : `${selectedRuns.length} selected runs` })}><FileOutput size={16} /> Convert</button>}
         <button className={inbox ? 'button button-primary' : 'button button-secondary'} onClick={() => setMoving(selectedRuns.map(run => run.id))}><FolderInput size={16} /> Move</button>
+        {!inbox && <button className="button button-secondary" disabled={exporting} onClick={() => void exportSdrf()}><Download size={16} /> SDRF</button>}
       </> : <>
         {experiment && !experiment.intakeAgentId && auth.user?.role === 'admin' && <button className="button button-ghost" onClick={() => setDeleting(true)}><Trash2 size={16} /> Delete experiment</button>}
         {projectId && canEdit && !query && !instrument && !method && runs.length > 0 && <button className="button button-secondary" onClick={convertAll}><FileOutput size={16} /> Convert all</button>}

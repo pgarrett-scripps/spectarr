@@ -57,10 +57,11 @@ export async function downloadArtifact(id: string): Promise<Blob> {
   return download(`/artifacts/${encodeURIComponent(id)}/download`)
 }
 
-async function download(path: string): Promise<Blob> {
+async function download(path: string, init?: RequestInit): Promise<Blob> {
   const accessToken = getAccessToken()
   const response = await fetch(`${API_BASE}${path}`, {
-    headers: accessToken ? { Authorization: `Bearer ${accessToken}` } : undefined
+    ...init,
+    headers: { ...init?.headers, ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}) }
   })
   if (!response.ok) throw await responseError(response, accessToken)
   return response.blob()
@@ -382,7 +383,6 @@ function normalizeFormat(value: unknown): ArtifactFormat {
 
 function normalizeProject(value: unknown): Project {
   const item = recordValue(value)
-  const sdrf = recordValue(item.sdrf)
   return {
     id: textValue(item.id),
     name: textValue(item.name, 'Unnamed project'),
@@ -391,13 +391,7 @@ function normalizeProject(value: unknown): Project {
     sizeBytes: numberValue(item.sizeBytes ?? item.size_bytes),
     updatedAt: textValue(item.updatedAt ?? item.updated_at ?? item.created_at, new Date().toISOString()),
     systemKey: textValue(item.system_key ?? item.systemKey) || undefined,
-    metadata: recordValue(item.metadata_json ?? item.metadata),
-    sdrf: sdrf.status ? {
-      status: textValue(sdrf.status) as NonNullable<Project['sdrf']>['status'],
-      revision: numberValue(sdrf.revision),
-      rowCount: numberValue(sdrf.row_count ?? sdrf.rowCount),
-      sourceFilename: textValue(sdrf.source_filename ?? sdrf.sourceFilename) || undefined
-    } : undefined
+    metadata: recordValue(item.metadata_json ?? item.metadata)
   }
 }
 
@@ -425,9 +419,7 @@ function normalizeValidation(value: unknown): SdrfValidationReport {
 function normalizeSdrf(value: unknown): SdrfDocument {
   const item = recordValue(value)
   return {
-    id: textValue(item.id),
     projectId: textValue(item.project_id),
-    specificationVersion: textValue(item.specification_version, 'v1.1.0'),
     templates: stringList(item.templates),
     columns: stringList(item.columns),
     rows: (Array.isArray(item.rows) ? item.rows : []).map(value => {
@@ -442,15 +434,17 @@ function normalizeSdrf(value: unknown): SdrfDocument {
       }
     }),
     status: textValue(item.status, 'draft') as SdrfDocument['status'],
-    revision: numberValue(item.revision, 1),
-    sourceFilename: textValue(item.source_filename) || undefined,
-    contentSha256: textValue(item.content_sha256) || undefined,
-    validationEngine: textValue(item.validation_engine) || undefined,
+    filename: textValue(item.filename, 'samples.sdrf.tsv'),
     validationReport: Object.keys(recordValue(item.validation_report)).length ? normalizeValidation(item.validation_report) : undefined,
-    createdAt: textValue(item.created_at, new Date().toISOString()),
-    updatedAt: textValue(item.updated_at, new Date().toISOString())
+    imports: (Array.isArray(item.imports) ? item.imports : []).map(value => {
+      const file = recordValue(value)
+      return { id: textValue(file.id), filename: textValue(file.filename), rowCount: numberValue(file.row_count), matchedRows: numberValue(file.matched_rows) }
+    })
   }
 }
+
+const sdrfPath = (projectId: string, experimentId = '', action = '') =>
+  `/projects/${encodeURIComponent(projectId)}/sdrf${action}${experimentId ? `?experiment_id=${encodeURIComponent(experimentId)}` : ''}`
 
 function normalizeSubmission(value: unknown): SubmissionPreview {
   const item = recordValue(value)
@@ -460,7 +454,6 @@ function normalizeSubmission(value: unknown): SubmissionPreview {
     derivativeCount: numberValue(item.derivative_count),
     totalBytes: numberValue(item.total_bytes),
     sdrfStatus: textValue(item.sdrf_status),
-    sdrfRevision: numberValue(item.sdrf_revision) || undefined,
     mappedRows: numberValue(item.mapped_rows),
     unmappedRows: numberValue(item.unmapped_rows),
     ready: Boolean(item.ready)
@@ -986,30 +979,29 @@ export const api = {
       return { name: textValue(template.name), version: textValue(template.version), kind: textValue(template.kind) }
     })
   },
-  projectSdrf: async (projectId: string) => normalizeSdrf(await request(`/projects/${encodeURIComponent(projectId)}/sdrf`)),
-  generateProjectSdrf: async (projectId: string) => normalizeSdrf(await request(`/projects/${encodeURIComponent(projectId)}/sdrf/generate`, { method: 'POST' })),
-  importProjectSdrf: async (projectId: string, file: File, synchronize = true) => {
+  projectSdrf: async (projectId: string, experimentId?: string) => normalizeSdrf(await request(sdrfPath(projectId, experimentId))),
+  importProjectSdrf: async (projectId: string, file: File, experimentId?: string) => {
     const body = new FormData()
     body.set('file', file)
-    body.set('synchronize', String(synchronize))
-    return normalizeSdrf(await request(`/projects/${encodeURIComponent(projectId)}/sdrf/import`, { method: 'POST', body }))
+    if (experimentId) body.set('experiment_id', experimentId)
+    const value = recordValue(await request(sdrfPath(projectId, '', '/import'), { method: 'POST', body }))
+    return { document: normalizeSdrf(value), rowCount: numberValue(value.imported_rows), matchedRows: numberValue(value.matched_rows) }
   },
-  saveProjectSdrf: async (projectId: string, document: Pick<SdrfDocument, 'columns' | 'rows' | 'templates' | 'sourceFilename'>, synchronize = true) => normalizeSdrf(await request(`/projects/${encodeURIComponent(projectId)}/sdrf`, {
+  deleteSdrfImport: async (projectId: string, id: string) => request(sdrfPath(projectId, '', `/imports/${encodeURIComponent(id)}`), { method: 'DELETE' }),
+  saveProjectSdrf: async (projectId: string, document: Pick<SdrfDocument, 'columns' | 'rows'>, experimentId?: string) => normalizeSdrf(await request(sdrfPath(projectId, experimentId), {
     method: 'PUT',
     body: JSON.stringify({
       columns: document.columns,
-      rows: document.rows.map(row => ({ values: row.values })),
-      templates: document.templates,
-      source_filename: document.sourceFilename,
-      synchronize
+      rows: document.rows.map(row => ({ values: row.values, run_id: row.runId, sample_id: row.sampleId }))
     })
   })),
-  validateProjectSdrf: async (projectId: string, ontology: boolean) => normalizeValidation(await request(`/projects/${encodeURIComponent(projectId)}/sdrf/validate`, {
+  validateProjectSdrf: async (projectId: string, ontology: boolean, experimentId?: string) => normalizeValidation(await request(sdrfPath(projectId, '', '/validate'), {
     method: 'POST',
-    body: JSON.stringify({ ontology })
+    body: JSON.stringify({ ontology, experiment_id: experimentId || null })
   })),
+  downloadRunsSdrf: async (runIds: string[]) => download('/runs/sdrf', { method: 'POST', body: JSON.stringify({ run_ids: runIds }), headers: { 'Content-Type': 'application/json' } }),
   submissionPreview: async (projectId: string) => normalizeSubmission(await request(`/projects/${encodeURIComponent(projectId)}/submission/preview`)),
-  downloadProjectSdrf: async (projectId: string) => download(`/projects/${encodeURIComponent(projectId)}/sdrf/export`),
+  downloadProjectSdrf: async (projectId: string, experimentId?: string) => download(sdrfPath(projectId, experimentId, '/export')),
   downloadSubmission: async (projectId: string) => download(`/projects/${encodeURIComponent(projectId)}/submission/export`),
   experiments: async (projectId?: string) => (await allPages<unknown>(`/experiments${projectId ? `?project_id=${encodeURIComponent(projectId)}` : ''}`)).map(normalizeExperiment),
   experimentDeletionPreview: async (id: string): Promise<ExperimentDeletionPreview> => {

@@ -331,12 +331,6 @@ export interface Project {
   updatedAt: string
   systemKey?: string
   metadata: Record<string, unknown>
-  sdrf?: {
-    status: 'draft' | 'valid' | 'invalid'
-    revision: number
-    rowCount: number
-    sourceFilename?: string
-  }
 }
 
 export interface SdrfRow {
@@ -365,21 +359,22 @@ export interface SdrfValidationReport {
   messages: SdrfValidationMessage[]
 }
 
-export interface SdrfDocument {
+export interface SdrfImport {
   id: string
+  filename: string
+  rowCount: number
+  matchedRows: number
+}
+
+export interface SdrfDocument {
   projectId: string
-  specificationVersion: string
   templates: string[]
   columns: string[]
   rows: SdrfRow[]
   status: 'draft' | 'valid' | 'invalid'
-  revision: number
-  sourceFilename?: string
-  contentSha256?: string
-  validationEngine?: string
+  filename: string
   validationReport?: SdrfValidationReport
-  createdAt: string
-  updatedAt: string
+  imports: SdrfImport[]
 }
 
 export interface SdrfTemplate {
@@ -394,7 +389,6 @@ export interface SubmissionPreview {
   derivativeCount: number
   totalBytes: number
   sdrfStatus: string
-  sdrfRevision?: number
   mappedRows: number
   unmappedRows: number
   ready: boolean

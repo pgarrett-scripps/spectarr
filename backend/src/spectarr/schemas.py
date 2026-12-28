@@ -880,20 +880,16 @@ class StorageReclaimRead(BaseModel):
 
 class SdrfRowWrite(BaseModel):
     values: list[str]
-    sample_id: str | None = None
     run_id: str | None = None
-    artifact_id: str | None = None
+    sample_id: str | None = None
 
 
-class SdrfDocumentWrite(BaseModel):
+class SdrfTableWrite(BaseModel):
     columns: list[str] = Field(min_length=1, max_length=500)
     rows: list[SdrfRowWrite] = Field(default_factory=list, max_length=100000)
-    templates: list[str] = Field(default_factory=lambda: ["ms-proteomics v1.1.0"])
-    source_filename: str | None = Field(default=None, max_length=1024)
-    synchronize: bool = True
 
     @model_validator(mode="after")
-    def validate_table_shape(self) -> SdrfDocumentWrite:
+    def validate_table_shape(self) -> SdrfTableWrite:
         if any(not column.strip() for column in self.columns):
             raise ValueError("SDRF column names cannot be empty")
         for index, row in enumerate(self.rows, start=1):
@@ -902,8 +898,13 @@ class SdrfDocumentWrite(BaseModel):
         return self
 
 
+class SdrfExport(BaseModel):
+    run_ids: list[str] = Field(min_length=1, max_length=10000)
+
+
 class SdrfValidationRequest(BaseModel):
     ontology: bool = False
+    experiment_id: str | None = None
 
 
 class SubmissionPreviewRead(BaseModel):
@@ -912,7 +913,6 @@ class SubmissionPreviewRead(BaseModel):
     derivative_count: int
     total_bytes: int
     sdrf_status: str
-    sdrf_revision: int | None
     mapped_rows: int
     unmapped_rows: int
     ready: bool
