@@ -79,20 +79,8 @@ def lookup(value: str) -> dict:
     with client() as http:
         project = metadata(http, f"/projects/{accession}")
         records = metadata(http, f"/projects/{accession}/files/all")
-        sdrf_warning = None
-        try:
-            sdrf_locations = metadata(http, f"/files/sdrf/{accession}")
-        except (httpx.HTTPError, ValueError, OSError):
-            sdrf_locations = []
-            sdrf_warning = "PRIDE SDRF discovery is unavailable. Acquisitions can still be imported"
     if not isinstance(project, dict) or project.get("accession") != accession or not isinstance(records, list):
         raise ValueError("Unexpected PRIDE response")
-    if isinstance(sdrf_locations, list):
-        known_urls = {location.get("value") for record in records for location in record.get("publicFileLocations", [])}
-        for location in sdrf_locations:
-            if isinstance(location, str) and location not in known_urls:
-                records.append({"fileName": unquote(urlsplit(location).path).rsplit("/", 1)[-1],
-                                "publicFileLocations": [{"value": location}]})
     files = []
     for record in records:
         name = str(record.get("fileName", ""))
@@ -112,7 +100,6 @@ def lookup(value: str) -> dict:
             "filename": name, "byte_size": size if isinstance(size, int) and size >= 0 else 0,
             "category": (record.get("fileCategory") or {}).get("value", "OTHER"),
             "url": url, "checksum": checksum(record.get("checksum")), "supported": supported,
-            "is_sdrf": bool(url and re.search(r"(?:^|[._-])sdrf\.tsv$", name, re.I)),
             "reason": None if supported else "Requires a supported single acquisition file and PRIDE HTTPS location",
         })
     return {
@@ -120,5 +107,4 @@ def lookup(value: str) -> dict:
         "description": project.get("projectDescription", ""), "doi": project.get("doi"),
         "license": project.get("license"),
         "url": f"https://www.ebi.ac.uk/pride/archive/projects/{accession}", "files": files,
-        "sdrf_warning": sdrf_warning,
     }

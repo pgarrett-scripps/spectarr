@@ -1,5 +1,5 @@
 import { ChevronDown, ChevronRight, Download, RotateCw, ScanLine } from 'lucide-react'
-import { Fragment, useEffect, useRef, useState } from 'react'
+import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react'
 import { Link, Navigate, useParams } from 'react-router-dom'
 import { api, downloadArtifact } from '../api/client'
 import { useResource } from '../api/useResource'
@@ -10,9 +10,11 @@ import { formatBytes, JobStatusBadge, ProgressBar, RunStatusBadge } from '../com
 import { JobError } from '../components/JobError'
 import { jobLabel } from '../components/jobLabel'
 import { ApiErrorBanner, LoadingState, PageHeader } from '../components/Page'
+import { RunValuesDialog } from '../components/RunValuesDialog'
+import { saveBlob } from '../components/saveBlob'
 import { SpectrumExplorer } from '../components/SpectrumExplorer'
 import { projectRunsPath, runPath, type RunDetailTab } from '../navigation'
-import type { Artifact, Job, Run } from '../types'
+import type { Artifact, Job, Run, RunValue } from '../types'
 
 const runTabs: Array<{ key: RunDetailTab, label: string }> = [
   { key: 'summary', label: 'Overview' },
@@ -59,20 +61,41 @@ export function RunDetail() {
       {runTabs.map(item => <Link key={item.key} to={runPath(run, item.key)} className={item.key === activeTab ? 'active' : ''} aria-current={item.key === activeTab ? 'page' : undefined}>{item.label}</Link>)}
     </nav>
     {resource.error && <ApiErrorBanner message={resource.error} onRetry={resource.refresh} />}
-    {activeTab === 'summary' && <RunOverview run={run} />}
+    {activeTab === 'summary' && <RunOverview run={run} canEdit={canProcess} onChanged={resource.refresh} />}
     {activeTab === 'spectra' && <SpectrumExplorer key={run.id} canBuild={canProcess} artifacts={run.artifacts} preferredMsLevel={preferredMsLevel(run)} spectrumCounts={run.extraction?.spectraByMsLevel} chromatogram={run.extraction?.tic} />}
     {activeTab === 'files' && <RunFiles key={run.id} run={run} canProcess={canProcess} onChanged={resource.refresh} />}
   </>
 }
 
-function RunOverview({ run }: { run: Run }) {
+/** A factor value such as factor value[disease] often repeats a characteristic. Both get the same label. */
+function valueLabel(item: RunValue) {
+  const label = item.name ?? item.column.replace(/^(characteristics|comment|factor value)\[(.*)\]$/, '$2')
+  return label.charAt(0).toUpperCase() + label.slice(1)
+}
+
+const sources = { given: 'You', published: 'SDRF', file: 'File' }
+
+function RunDescription({ run, canEdit, onChanged }: { run: Run, canEdit: boolean, onChanged: () => void }) {
+  const [editing, setEditing] = useState(false)
+  return <section className="panel">
+    <div className="panel-header"><div><h2>Description</h2></div>{canEdit && <button className="button button-secondary button-small" onClick={() => setEditing(true)}>Set values</button>}</div>
+    {run.values.length ? <dl className="fact-list">{run.values.map(item => ({ ...item, label: valueLabel(item) })).filter((item, index, all) => all.findIndex(other => other.label === item.label && other.value === item.value) === index).map(item => <div key={item.column}>
+      <dt title={item.column}>{item.label}</dt>
+      <dd>{item.value}{item.replaces && <small> instead of {item.replaces}</small>}<span className="value-source" title={item.source === 'published' ? run.publishedFile : undefined}>{sources[item.source]}</span></dd>
+    </div>)}</dl> : <p className="fact-empty">Nothing known yet</p>}
+    {editing && <RunValuesDialog runs={[run]} onClose={() => setEditing(false)} onSaved={() => {
+      setEditing(false)
+      onChanged()
+    }} />}
+  </section>
+}
+
+function RunOverview({ run, canEdit, onChanged }: { run: Run, canEdit: boolean, onChanged: () => void }) {
   const extraction = run.extraction
   const levels = Object.entries(extraction?.spectraByMsLevel ?? {})
   const about: Fact[] = [
-    ['Sample', known(run.sampleName)],
     ['Experiment', known(run.experimentName)],
-    ['Instrument', known(run.instrument)],
-    ['Method', run.acquisitionMethod],
+    ['Dataset', run.dataset && <Link to={`/runs?dataset=${encodeURIComponent(run.dataset)}`}>{run.dataset}</Link>],
     ['Acquired', run.acquiredAt && new Date(run.acquiredAt).toLocaleString()],
     ['Imported', new Date(run.importedAt).toLocaleString()],
     ['Size', formatBytes(run.sizeBytes)]
@@ -94,13 +117,16 @@ function RunOverview({ run }: { run: Run }) {
     {extraction?.selectionReason === 'linked_open_format_fallback' && <div className="message-banner">Spectra details come from {extraction.artifactName ?? 'a converted file'}, not the original.</div>}
     {extraction?.warnings.map(warning => <div className="message-banner" key={warning}>{warning}</div>)}
     <div className="fact-panels">
+      <RunDescription run={run} canEdit={canEdit} onChanged={onChanged} />
+      <div className="fact-column">
       <FactPanel title="Run" facts={about} />
       {extraction ? <FactPanel title="Spectra" facts={spectra} /> : <section className="panel"><div className="panel-header"><div><h2>Spectra</h2></div></div><p className="fact-empty">Not indexed yet. <Link to={runPath(run, 'files')}>Go to files</Link></p></section>}
+      </div>
     </div>
   </>
 }
 
-type Fact = [label: string, value: string | undefined]
+type Fact = [label: string, value: ReactNode]
 
 function FactPanel({ title, facts }: { title: string, facts: Fact[] }) {
   return <section className="panel"><div className="panel-header"><div><h2>{title}</h2></div></div><dl className="fact-list">
@@ -132,14 +158,7 @@ function RunFiles({ run, canProcess, onChanged }: { run: Run, canProcess: boolea
   }
 
   const download = async (artifact: Artifact) => {
-    const url = URL.createObjectURL(await downloadArtifact(artifact.id))
-    const link = document.createElement('a')
-    link.href = url
-    link.download = artifact.name
-    document.body.append(link)
-    link.click()
-    link.remove()
-    window.setTimeout(() => URL.revokeObjectURL(url), 0)
+    saveBlob(await downloadArtifact(artifact.id), artifact.name)
   }
 
   return <>

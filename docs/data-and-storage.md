@@ -38,9 +38,9 @@ The library uses stable identifiers to disambiguate human-readable names:
 library/
 └── plasma-proteomics__7fc2a010/
     ├── raw/
-    │   └── patient-01__sample-a__31d62c18.raw
+    │   └── patient-01__31d62c18.raw
     ├── mzml/
-    │   └── patient-01__sample-a__31d62c18.mzML
+    │   └── patient-01__31d62c18.mzML
     └── .spectarr/
         └── runs/
             └── 31d62c18-....json

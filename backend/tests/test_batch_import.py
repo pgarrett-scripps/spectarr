@@ -14,7 +14,7 @@ from spectarr.models import Artifact, Job, Run
 async def test_import_retry_reuses_run_and_source_after_processing(client, hierarchy):
     headers = {'Idempotency-Key': str(uuid4())}
     payload = {
-        'experiment_id': hierarchy['experiment_id'], 'sample_id': hierarchy['sample_id'],
+        'experiment_id': hierarchy['experiment_id'],
         'name': 'batch-one', 'source_class': 'open',
     }
     created = await client.post('/api/v1/runs', json=payload, headers=headers)
@@ -48,7 +48,7 @@ async def test_import_retry_reuses_run_and_source_after_processing(client, hiera
 
 @pytest.mark.anyio
 async def test_concurrent_run_creation_with_same_key_is_idempotent(client, hierarchy):
-    payload = {'experiment_id': hierarchy['experiment_id'], 'sample_id': hierarchy['sample_id'], 'name': 'concurrent batch'}
+    payload = {'experiment_id': hierarchy['experiment_id'], 'name': 'concurrent batch'}
     headers = {'Idempotency-Key': str(uuid4())}
     results = await asyncio.gather(*(client.post('/api/v1/runs', json=payload, headers=headers) for _ in range(4)))
     assert [result.status_code for result in results] == [201] * 4

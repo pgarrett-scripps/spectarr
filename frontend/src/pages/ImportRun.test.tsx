@@ -32,8 +32,7 @@ describe('project-context import', () => {
       name: 'Proteomics study',
       runCount: 1,
       sizeBytes: 100,
-      updatedAt: '2026-08-21T00:00:00Z',
-      metadata: {}
+      updatedAt: '2026-08-21T00:00:00Z'
     })
     vi.mocked(api.experiments).mockResolvedValue([
       { id: 'experiment-1', projectId: 'project-1', name: 'Control cohort' }
@@ -76,21 +75,20 @@ describe('batch import', () => {
     addFiles('sample-one.mzML.gz', 'sample-two.mgf')
     addFiles('sample-one.mzML.gz')
     expect(screen.getByLabelText('Run name 1')).toHaveValue('sample-one')
-    expect(screen.getByLabelText('Sample 2')).toHaveValue('sample-two')
     expect(screen.queryByLabelText('Run name 3')).not.toBeInTheDocument()
     expect(screen.queryByLabelText(/^Run names/)).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Rename all' }))
     fireEvent.change(screen.getByLabelText(/^Run names/), { target: { value: 'cohort-{index}-{name}' } })
-    fireEvent.change(screen.getByLabelText('Sample for every run'), { target: { value: 'Pooled QC' } })
     fireEvent.click(screen.getByRole('button', { name: 'Apply' }))
     expect(screen.queryByLabelText(/^Run names/)).not.toBeInTheDocument()
     expect(screen.getByLabelText('Run name 2')).toHaveValue('cohort-2-sample-two')
+    fireEvent.change(screen.getByLabelText('Dataset, if published'), { target: { value: 'PXD000001' } })
     fireEvent.click(screen.getByRole('button', { name: 'Import 2 runs' }))
     expect(await screen.findByText('2 of 2 imported')).toBeInTheDocument()
     expect(api.prepareImport).toHaveBeenCalledTimes(1)
     expect(api.importRun).toHaveBeenCalledTimes(2)
     expect(api.importRun).toHaveBeenNthCalledWith(2, expect.objectContaining({
-      runName: 'cohort-2-sample-two', sampleName: 'Pooled QC',
+      runName: 'cohort-2-sample-two', dataset: 'PXD000001',
       destination: { projectId: 'project-1', experimentId: 'experiment-1' }
     }))
     expect(screen.getByRole('link', { name: 'View project runs' })).toHaveAttribute('href', '/projects/project-1/runs')

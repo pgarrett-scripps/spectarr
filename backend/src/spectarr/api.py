@@ -14,7 +14,7 @@ from urllib.parse import quote
 from uuid import NAMESPACE_URL, UUID, uuid5
 
 from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, Request, UploadFile, status
-from fastapi.responses import Response, StreamingResponse
+from fastapi.responses import StreamingResponse
 from pydantic import ValidationError
 from sqlalchemy import and_, func, or_, select, text, update
 from sqlalchemy.exc import IntegrityError
@@ -26,7 +26,8 @@ from .auth import read_operation, require_admin, require_visible, visibility
 from .config import Settings, get_settings
 from .database import get_session
 from .library import LibraryMaterializer
-from .run_facts import method_code
+from .run_values import COLUMN_NAMES, clean_values, method_code, run_details
+from .datasets import DATASET_ID, apply_dataset, clean_id, set_dataset, write_manifests
 from .run_summary import run_metadata, select_run_extraction, summary_basis
 from .models import (
     Artifact,
@@ -43,10 +44,6 @@ from .models import (
     Project,
     Run,
     RunAnnotation,
-    RunSample,
-    Sample,
-    SdrfDocument,
-    SdrfRow,
     SpectrumCatalog,
 )
 from .sciex import require_sciex_run, require_sciex_source
@@ -80,17 +77,12 @@ from .schemas import (
     RunCreate,
     RunAssignmentUpdate,
     RunRead,
-    SampleCreate,
-    SampleRead,
     StorageReclaimRead,
     SpectrumCatalogBatch,
     SpectrumCatalogComplete,
     SpectrumCatalogCreate,
     SpectrumCatalogFail,
     SpectrumQuery,
-    SdrfDocumentWrite,
-    SdrfValidationRequest,
-    SubmissionPreviewRead,
 )
 from .storage import LocalArtifactStorage, StoredObject
 from .spectrum_reader import SpectrumReaderClient, SpectrumReaderError
@@ -122,17 +114,6 @@ from .lifecycle import (
     experiment_deletion_preview,
     preview_derived_purge,
     purge_derived_artifacts,
-)
-from .sdrf import (
-    COMMON_TEMPLATES,
-    build_submission_zip,
-    document_view,
-    generate_document,
-    parse_sdrf,
-    replace_document,
-    serialize_sdrf,
-    submission_preview,
-    validate_document,
 )
 
 
@@ -443,141 +424,6 @@ def update_project(
     return project
 
 
-@router.get("/sdrf/templates", tags=["sdrf"])
-def list_sdrf_templates() -> dict:
-    return {"specification_version": "v1.1.0", "templates": COMMON_TEMPLATES}
-
-
-@router.get("/projects/{project_id}/sdrf", tags=["sdrf"])
-def get_project_sdrf(project_id: str, session: SessionDep) -> dict:
-    project = fetch_or_404(session, Project, project_id)
-    if project.sdrf_document is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "This project does not have an SDRF document")
-    return document_view(project.sdrf_document)
-
-
-@router.put("/projects/{project_id}/sdrf", tags=["sdrf"])
-def put_project_sdrf(
-    project_id: str,
-    payload: SdrfDocumentWrite,
-    session: SessionDep,
-    storage: StorageDep,
-) -> dict:
-    project = fetch_or_404(session, Project, project_id)
-    document = replace_document(
-        session,
-        project,
-        [column.strip() for column in payload.columns],
-        [[str(value) for value in row.values] for row in payload.rows],
-        templates=payload.templates,
-        source_filename=payload.source_filename,
-        synchronize=payload.synchronize,
-    )
-    LibraryMaterializer(storage).write_project_manifest(project)
-    return document_view(document)
-
-
-@router.post("/projects/{project_id}/sdrf/import", tags=["sdrf"])
-def import_project_sdrf(
-    project_id: str,
-    session: SessionDep,
-    storage: StorageDep,
-    file: Annotated[UploadFile, File()],
-    synchronize: Annotated[bool, Form()] = True,
-) -> dict:
-    project = fetch_or_404(session, Project, project_id)
-    content = file.file.read(50 * 1024 * 1024 + 1)
-    columns, rows = parse_sdrf(content)
-    document = replace_document(
-        session,
-        project,
-        columns,
-        rows,
-        source_filename=Path(file.filename or f"{project.name}.sdrf.tsv").name,
-        synchronize=synchronize,
-    )
-    LibraryMaterializer(storage).write_project_manifest(project)
-    return document_view(document)
-
-
-@router.post("/projects/{project_id}/sdrf/generate", tags=["sdrf"])
-def generate_project_sdrf(project_id: str, session: SessionDep, storage: StorageDep) -> dict:
-    project = fetch_or_404(session, Project, project_id)
-    document = generate_document(session, project)
-    LibraryMaterializer(storage).write_project_manifest(project)
-    return document_view(document)
-
-
-@router.post("/projects/{project_id}/sdrf/validate", tags=["sdrf"])
-def validate_project_sdrf(
-    project_id: str,
-    payload: SdrfValidationRequest,
-    session: SessionDep,
-    storage: StorageDep,
-) -> dict:
-    project = fetch_or_404(session, Project, project_id)
-    document = project.sdrf_document
-    if document is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "This project does not have an SDRF document")
-    report = validate_document(document, ontology=payload.ontology)
-    document.validation_report = report
-    document.validation_engine = report["engine"]
-    document.status = "valid" if report["valid"] else "invalid"
-    session.commit()
-    LibraryMaterializer(storage).write_project_manifest(project)
-    return report
-
-
-@router.get("/projects/{project_id}/sdrf/export", tags=["sdrf"])
-def export_project_sdrf(project_id: str, session: SessionDep) -> Response:
-    project = fetch_or_404(session, Project, project_id)
-    document = project.sdrf_document
-    if document is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "This project does not have an SDRF document")
-    filename = Path(document.source_filename or f"{project.name}.sdrf.tsv").name
-    return Response(
-        serialize_sdrf(document.columns, [row.values for row in document.rows]),
-        media_type="text/tab-separated-values; charset=utf-8",
-        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(filename)}"},
-    )
-
-
-@router.get(
-    "/projects/{project_id}/submission/preview",
-    response_model=SubmissionPreviewRead,
-    tags=["sdrf"],
-)
-def preview_submission(project_id: str, session: SessionDep) -> dict:
-    return submission_preview(fetch_or_404(session, Project, project_id))
-
-
-@router.get("/projects/{project_id}/submission/export", tags=["sdrf"])
-def export_submission(
-    project_id: str,
-    session: SessionDep,
-    storage: StorageDep,
-) -> StreamingResponse:
-    project = fetch_or_404(session, Project, project_id)
-    package = build_submission_zip(project, storage)
-    def content_stream():
-        try:
-            with package.open("rb") as handle:
-                while chunk := handle.read(8 * 1024 * 1024):
-                    yield chunk
-        finally:
-            package.unlink(missing_ok=True)
-
-    encoded_filename = quote(f"{project.name}-repository-submission.zip")
-    return StreamingResponse(
-        content_stream(),
-        media_type="application/zip",
-        headers={
-            "Content-Disposition": "attachment",
-            "X-Spectarr-Filename": encoded_filename,
-        },
-    )
-
-
 @router.post(
     "/experiments", response_model=ExperimentRead, status_code=status.HTTP_201_CREATED, tags=["experiments"]
 )
@@ -678,31 +524,6 @@ def reclaim_storage(
     )
 
 
-@router.post("/samples", response_model=SampleRead, status_code=status.HTTP_201_CREATED, tags=["samples"])
-def create_sample(payload: SampleCreate, session: SessionDep) -> Sample:
-    fetch_or_404(session, Experiment, payload.experiment_id)
-    return commit_or_conflict(session, Sample(**payload.model_dump()))
-
-
-@router.get("/samples", response_model=list[SampleRead], tags=["samples"])
-def list_samples(
-    request: Request,
-    session: SessionDep,
-    experiment_id: str | None = None,
-    offset: int = 0,
-    limit: int = Query(100, ge=1, le=500),
-) -> list[Sample]:
-    query = select(Sample).where(visibility(request.state.principal, Sample)).order_by(Sample.created_at.desc(), Sample.id)
-    if experiment_id:
-        query = query.where(Sample.experiment_id == experiment_id)
-    return list(session.scalars(query.offset(offset).limit(limit)))
-
-
-@router.get("/samples/{sample_id}", response_model=SampleRead, tags=["samples"])
-def get_sample(sample_id: str, session: SessionDep) -> Sample:
-    return fetch_or_404(session, Sample, sample_id)
-
-
 @router.post(
     "/instruments", response_model=InstrumentRead, status_code=status.HTTP_201_CREATED, tags=["instruments"]
 )
@@ -729,22 +550,14 @@ def create_run(
     idempotency_key: Annotated[UUID | None, Header()] = None,
 ) -> Run:
     require_visible(session, request.state.principal, Experiment, [payload.experiment_id], write=True)
-    experiment = fetch_or_404(session, Experiment, payload.experiment_id)
-    if payload.sample_id:
-        sample = fetch_or_404(session, Sample, payload.sample_id)
-        if sample.experiment_id != payload.experiment_id:
-            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Sample belongs to a different experiment")
-    linked_samples: list[tuple[Sample, object]] = []
-    for item in payload.samples:
-        sample = fetch_or_404(session, Sample, item.sample_id)
-        if sample.experiment.project_id != experiment.project_id:
-            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Run samples must belong to the same project")
-        linked_samples.append((sample, item))
+    fetch_or_404(session, Experiment, payload.experiment_id)
     if payload.instrument_id:
         fetch_or_404(session, Instrument, payload.instrument_id)
-    values = payload.model_dump(exclude={"samples"})
-    if linked_samples and not values.get("sample_id"):
-        values["sample_id"] = linked_samples[0][0].id
+    dataset, given = checked_description(payload.dataset, payload.values)
+    # Scripts that archive a public dataset note its accession.
+    accession = str(payload.metadata_json.get("accession") or "")
+    dataset = dataset or (clean_id(accession) if DATASET_ID.fullmatch(accession) else None)
+    values = {**payload.model_dump(exclude={"values", "dataset"}), "dataset": dataset, "given": given}
     run_id = import_record_id(request, idempotency_key, "run")
     run = session.get(Run, run_id) if run_id else None
     if run is not None:
@@ -752,22 +565,10 @@ def create_run(
         write_created_run_manifests(session, storage, run)
         return run
     run = Run(**values, **({"id": run_id} if run_id else {}))
-    session.add(run)
-    if payload.sample_id:
-        session.add(RunSample(run=run, sample_id=payload.sample_id, position=0))
-    else:
-        for position, (sample, item) in enumerate(linked_samples):
-            session.add(
-                RunSample(
-                    run=run,
-                    sample=sample,
-                    position=position,
-                    label=item.label,
-                    role=item.role,
-                    metadata_json=item.metadata_json,
-                )
-            )
     try:
+        session.add(run)
+        session.flush()
+        set_dataset(session, run, dataset)
         session.commit()
     except IntegrityError as error:
         session.rollback()
@@ -776,7 +577,7 @@ def create_run(
             validate_run_retry(existing, payload, values)
             write_created_run_manifests(session, storage, existing)
             return existing
-        raise HTTPException(status.HTTP_409_CONFLICT, "Run or sample relationship already exists") from error
+        raise HTTPException(status.HTTP_409_CONFLICT, "This run already exists") from error
     session.refresh(run)
     write_created_run_manifests(session, storage, run)
     return run
@@ -799,13 +600,13 @@ def validate_run_retry(run: Run, payload: RunCreate, values: dict) -> None:
             value = value.replace(tzinfo=None)
         if actual != value:
             raise HTTPException(status.HTTP_409_CONFLICT, "Import key already belongs to a different run request")
-    if payload.samples:
-        actual_samples = [
-            {key: getattr(link, key) for key in item.model_dump()}
-            for link, item in zip(run.sample_links, payload.samples)
-        ]
-        if len(run.sample_links) != len(payload.samples) or actual_samples != [item.model_dump() for item in payload.samples]:
-            raise HTTPException(status.HTTP_409_CONFLICT, "Import key already belongs to different sample assignments")
+
+
+def checked_description(dataset: str | None, values: dict[str, str]) -> tuple[str | None, dict[str, str]]:
+    try:
+        return clean_id(dataset or ""), {column: value for column, value in clean_values(values).items() if value}
+    except ValueError as error:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(error)) from error
 
 
 def write_created_run_manifests(session: Session, storage: LocalArtifactStorage, run: Run) -> None:
@@ -821,23 +622,14 @@ def contains(column, text: str):
 
 
 def matches_word(word: str):
-    """Match a word in the names, files, checksum, instrument, method, or SDRF values of a run."""
-    about_sample = func.json_each(Sample.metadata_json).table_valued("value").alias("about_sample")
-    about_run = func.json_each(Run.metadata_json, "$.sdrf").table_valued("value").alias("about_run")
-    sample = or_(
-        contains(Sample.name, word),
-        select(1).select_from(about_sample).where(contains(about_sample.c.value, word)).exists(),
-    )
+    """Match a word in the names, files, checksum, dataset or values of a run."""
     return or_(
         Run.id == word,
         contains(Run.name, word),
-        contains(Run.instrument_model, word),
+        contains(Run.search_text, word),
         contains(Run.acquisition_method, word),
-        select(1).select_from(about_run).where(contains(about_run.c.value, word)).exists(),
         Run.experiment.has(contains(Experiment.name, word)),
         Run.experiment.has(Experiment.project.has(contains(Project.name, word))),
-        Run.sample.has(sample),
-        Run.sample_links.any(RunSample.sample.has(sample)),
         Run.instrument.has(contains(Instrument.name, word)),
         Run.artifacts.any(or_(
             contains(Artifact.original_filename, word),
@@ -854,7 +646,7 @@ def list_runs(
     session: SessionDep,
     project_id: str | None = None,
     experiment_id: str | None = None,
-    sample_id: str | None = None,
+    dataset: str | None = None,
     query: str | None = None,
     assignment_status: str | None = None,
     instrument: str | None = None,
@@ -871,14 +663,14 @@ def list_runs(
     if assignment_status:
         statement = statement.where(Run.assignment_status == assignment_status)
     everything = statement
-    if sample_id:
-        statement = statement.where(or_(Run.sample_id == sample_id, Run.sample_links.any(sample_id=sample_id)))
+    if dataset:
+        statement = statement.where(func.lower(Run.dataset) == dataset.lower())
     for word in (query or "").split():
         statement = statement.where(matches_word(word))
     if instrument:
         statement = statement.where(contains(Run.instrument_model, instrument))
     if method:
-        statement = statement.where(func.lower(Run.acquisition_method) == method_code(method).lower())
+        statement = statement.where(contains(Run.acquisition_method, method_code(method)))
     if acquired_after:
         statement = statement.where(Run.acquired_at >= datetime.combine(acquired_after, time.min))
     if acquired_before:
@@ -886,7 +678,7 @@ def list_runs(
     counts, choices = {}, {}
     if page:
         # Choices for the filters come from the whole list, so picking one does not hide the others.
-        for name, column in (("instruments", Run.instrument_model), ("methods", Run.acquisition_method)):
+        for name, column in (("instruments", Run.instrument_model), ("methods", Run.acquisition_method), ("datasets", Run.dataset)):
             values = everything.with_only_columns(column).where(column.is_not(None)).distinct().order_by(column)
             choices[name] = list(session.scalars(values))
         counts = dict(session.execute(
@@ -925,7 +717,7 @@ def bulk_assign_runs(
     runs = list(session.scalars(select(Run).where(Run.id.in_(payload.run_ids))))
     if len(runs) != len(payload.run_ids):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "One or more runs were not found")
-    assigned = assign_runs(session, storage, request, runs, payload.experiment_id, payload.sample_id)
+    assigned = assign_runs(session, storage, request, runs, payload.experiment_id)
     return [run_view(run) for run in assigned]
 
 
@@ -938,7 +730,7 @@ def assign_run(
     storage: StorageDep,
 ) -> dict:
     run = fetch_or_404(session, Run, run_id)
-    return run_view(assign_runs(session, storage, request, [run], payload.experiment_id, payload.sample_id)[0], full=True)
+    return run_view(assign_runs(session, storage, request, [run], payload.experiment_id)[0], full=True)
 
 
 @router.get("/runs/{run_id}", tags=["runs"])
@@ -2121,13 +1913,19 @@ def create_artifact_record(
     )
     if artifact_id and (existing := session.get(Artifact, artifact_id)):
         return recover_import_artifact(session, storage, existing, artifact)
+    changed: list[Run] = []
     try:
         session.add(artifact)
         session.flush()
+        if role == ArtifactRole.SOURCE and artifact.run.dataset:
+            # The file name tells which published rows describe the run.
+            changed = [run for run in apply_dataset(session, artifact.run.dataset) if run.id != run_id]
         materializer = LibraryMaterializer(storage)
         materializer.materialize_artifact(artifact)
         materializer.write_catalog(session)
         session.commit()
+        # The new file can make another SDRF file the best match for the whole dataset.
+        write_manifests(storage, changed)
         session.refresh(artifact)
     except IntegrityError as error:
         session.rollback()
@@ -2245,9 +2043,7 @@ def artifact_view(artifact: Artifact) -> dict:
 def run_view_options() -> tuple:
     return (
         joinedload(Run.experiment).joinedload(Experiment.project),
-        joinedload(Run.sample),
         joinedload(Run.instrument),
-        selectinload(Run.sample_links).joinedload(RunSample.sample),
         selectinload(Run.artifacts).selectinload(Artifact.extraction_results),
         selectinload(Run.artifacts).selectinload(Artifact.jobs_as_input),
     )
@@ -2289,37 +2085,15 @@ def run_view(run: Run, *, full: bool = False) -> dict:
     else:
         run_status = "ready" if source else "warning"
     metadata = run_metadata(run, latest_extraction)
-    sample_links = [
-        {
-            "id": link.id,
-            "sample_id": link.sample_id,
-            "sample_name": link.sample.name,
-            "position": link.position,
-            "label": link.label,
-            "role": link.role,
-            "metadata_json": link.metadata_json,
-        }
-        for link in run.sample_links
-    ]
-    if not sample_links and run.sample:
-        sample_links = [
-            {
-                "id": None,
-                "sample_id": run.sample.id,
-                "sample_name": run.sample.name,
-                "position": 0,
-                "label": "label free sample",
-                "role": "analyte",
-                "metadata_json": {},
-            }
-        ]
     return {
         "id": run.id,
         "name": run.name,
         "experiment_id": run.experiment_id,
         "projectId": run.experiment.project_id,
-        "sample_id": run.sample_id,
-        "sample_links": sample_links,
+        "dataset": run.dataset,
+        "about": run.about or {},
+        "given": {COLUMN_NAMES.get(column, column): value for column, value in run.given.items()},
+        **({"values": run_details(run), "published_file": (run.published or {}).get("file")} if full else {}),
         "instrument_id": run.instrument_id,
         "source_class": run.source_class,
         "metadata_json": metadata,
@@ -2328,7 +2102,6 @@ def run_view(run: Run, *, full: bool = False) -> dict:
         "updated_at": run.updated_at,
         "projectName": run.experiment.project.name,
         "experimentName": run.experiment.name,
-        "sampleName": ", ".join(link["sample_name"] for link in sample_links) or "Unassigned",
         "instrument": run.instrument_model or (run.instrument.name if run.instrument else "Unknown"),
         "acquisitionMethod": run.acquisition_method,
         "acquiredAt": run.acquired_at.isoformat() if run.acquired_at else None,
@@ -2394,26 +2167,6 @@ def project_views(session: Session, projects: list[Project]) -> list[dict]:
         .where(Experiment.project_id.in_(project_ids), Artifact.state == ArtifactState.READY)
         .group_by(Experiment.project_id)
     ).all())
-    documents = {
-        row.project_id: {
-            "status": row.status,
-            "revision": row.revision,
-            "row_count": row.row_count,
-            "source_filename": row.source_filename,
-        }
-        for row in session.execute(
-            select(
-                SdrfDocument.project_id, SdrfDocument.status, SdrfDocument.revision,
-                SdrfDocument.source_filename, func.count(SdrfRow.id).label("row_count"),
-            )
-            .outerjoin(SdrfRow, SdrfRow.document_id == SdrfDocument.id)
-            .where(SdrfDocument.project_id.in_(project_ids))
-            .group_by(
-                SdrfDocument.project_id, SdrfDocument.status, SdrfDocument.revision,
-                SdrfDocument.source_filename,
-            )
-        )
-    }
     return [
         {
             "id": project.id,
@@ -2421,7 +2174,6 @@ def project_views(session: Session, projects: list[Project]) -> list[dict]:
             "description": project.description,
             "system_key": project.system_key,
             "metadata_json": project.metadata_json,
-            "sdrf": documents.get(project.id),
             "created_at": project.created_at,
             "updated_at": project.updated_at,
             "runCount": run_counts.get(project.id, 0),
@@ -2438,7 +2190,6 @@ def assign_runs(
     request: Request,
     runs: list[Run],
     experiment_id: str,
-    sample_id: str | None,
 ) -> list[Run]:
     principal = request.state.principal
     if principal.user_id is None:
@@ -2448,9 +2199,6 @@ def assign_runs(
     destination = fetch_or_404(session, Experiment, experiment_id)
     if destination.project.system_key:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Runs cannot be assigned to a system inbox")
-    sample = fetch_or_404(session, Sample, sample_id) if sample_id else None
-    if sample and sample.experiment_id != destination.id:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Sample belongs to a different experiment")
 
     materializer = LibraryMaterializer(storage)
     old_projects: set[Project] = set()
@@ -2470,10 +2218,6 @@ def assign_runs(
                 artifact.library_path = None
                 artifact.materialization_mode = None
             run.experiment = destination
-            run.sample = sample
-            run.sample_links.clear()
-            if sample:
-                run.sample_links.append(RunSample(sample=sample, position=0))
             run.assignment_status = "assigned"
             session.flush()
             for artifact in run.artifacts:
@@ -2491,7 +2235,6 @@ def assign_runs(
                         "from_experiment_id": previous_experiment_id,
                         "to_project_id": destination.project_id,
                         "to_experiment_id": destination.id,
-                        "sample_id": sample.id if sample else None,
                     },
                     request_id=request.headers.get("X-Request-ID"),
                 )

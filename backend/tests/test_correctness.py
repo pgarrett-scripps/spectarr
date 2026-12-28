@@ -227,7 +227,7 @@ async def test_unknown_acquisition_time_stays_unknown_in_views_manifests_and_nam
     assert Path(storage.library / artifact["library_path"]).is_file()
     known = await client.post("/api/v1/runs", json={
         "experiment_id": hierarchy["experiment_id"], "name": "Known date",
-        "acquired_at": "2020-03-04T10:30:00Z",
+        "values": {"date": "2020-03-04T10:30:00Z"},
     })
     assert known.status_code == 201
     view = (await client.get(f"/api/v1/runs/{known.json()['id']}")).json()

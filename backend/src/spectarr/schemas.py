@@ -59,23 +59,6 @@ class ExperimentRead(ApiModel):
     updated_at: datetime
 
 
-class SampleCreate(BaseModel):
-    experiment_id: str
-    name: str = Field(min_length=1, max_length=255)
-    description: str | None = None
-    metadata_json: dict[str, Any] = Field(default_factory=dict)
-
-
-class SampleRead(ApiModel):
-    id: str
-    experiment_id: str
-    name: str
-    description: str | None
-    metadata_json: dict[str, Any]
-    created_at: datetime
-    updated_at: datetime
-
-
 class InstrumentCreate(BaseModel):
     name: str = Field(min_length=1, max_length=255)
     vendor: str | None = None
@@ -95,47 +78,25 @@ class InstrumentRead(ApiModel):
     updated_at: datetime
 
 
-class RunSampleCreate(BaseModel):
-    sample_id: str
-    label: str = Field(default="label free sample", min_length=1, max_length=255)
-    role: str = Field(default="analyte", min_length=1, max_length=64)
-    metadata_json: dict[str, Any] = Field(default_factory=dict)
-
-
-class RunSampleRead(ApiModel):
-    id: str
-    sample_id: str
-    position: int
-    label: str
-    role: str
-    metadata_json: dict[str, Any]
-
-
 class RunCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     experiment_id: str
-    sample_id: str | None = None
     instrument_id: str | None = None
     name: str = Field(min_length=1, max_length=255)
     source_class: SourceClass = SourceClass.UNKNOWN
-    acquired_at: datetime | None = None
+    dataset: str | None = Field(default=None, max_length=100, description="Where the run was published, for example PXD000001")
+    values: dict[str, str] = Field(default_factory=dict, description="What is known about the run, for example organism and tissue")
     metadata_json: dict[str, Any] = Field(default_factory=dict)
-    samples: list[RunSampleCreate] = Field(default_factory=list)
-
-    @model_validator(mode="after")
-    def validate_sample_inputs(self) -> RunCreate:
-        if self.sample_id and self.samples:
-            raise ValueError("Use sample_id or samples, not both")
-        return self
 
 
 class RunRead(ApiModel):
     id: str
     experiment_id: str
-    sample_id: str | None
-    sample_links: list[RunSampleRead] = Field(default_factory=list)
     instrument_id: str | None
     name: str
     source_class: SourceClass
+    dataset: str | None
     acquired_at: datetime | None
     metadata_json: dict[str, Any]
     assignment_status: str
@@ -719,11 +680,9 @@ class BundleUploadManifest(BaseModel):
 
 class UploadRunCreate(BaseModel):
     experiment_id: str | None = None
-    sample_id: str | None = None
     instrument_id: str | None = None
     name: str = Field(min_length=1, max_length=255)
     source_class: SourceClass = SourceClass.UNKNOWN
-    acquired_at: datetime | None = None
     metadata_json: dict[str, Any] = Field(default_factory=dict)
 
 
@@ -754,13 +713,11 @@ class UploadSessionCreate(BaseModel):
 
 class RunAssignmentUpdate(BaseModel):
     experiment_id: str
-    sample_id: str | None = None
 
 
 class BulkRunAssignment(BaseModel):
     run_ids: list[str] = Field(min_length=1, max_length=500)
     experiment_id: str
-    sample_id: str | None = None
 
 
 class UploadPartRead(ApiModel):
@@ -878,41 +835,14 @@ class StorageReclaimRead(BaseModel):
     blocked_count: int = 0
 
 
-class SdrfRowWrite(BaseModel):
-    values: list[str]
-    sample_id: str | None = None
-    run_id: str | None = None
-    artifact_id: str | None = None
+class RunSelection(BaseModel):
+    run_ids: list[str] = Field(min_length=1, max_length=10000)
 
 
-class SdrfDocumentWrite(BaseModel):
-    columns: list[str] = Field(min_length=1, max_length=500)
-    rows: list[SdrfRowWrite] = Field(default_factory=list, max_length=100000)
-    templates: list[str] = Field(default_factory=lambda: ["ms-proteomics v1.1.0"])
-    source_filename: str | None = Field(default=None, max_length=1024)
-    synchronize: bool = True
-
-    @model_validator(mode="after")
-    def validate_table_shape(self) -> SdrfDocumentWrite:
-        if any(not column.strip() for column in self.columns):
-            raise ValueError("SDRF column names cannot be empty")
-        for index, row in enumerate(self.rows, start=1):
-            if len(row.values) != len(self.columns):
-                raise ValueError(f"Row {index} does not match the SDRF column count")
-        return self
+class RunValuesWrite(RunSelection):
+    dataset: str | None = Field(default=None, max_length=100, description="Dataset ID. An empty text removes it")
+    values: dict[str, str] = Field(default_factory=dict, max_length=100, description="An empty text removes a value that was set before")
 
 
-class SdrfValidationRequest(BaseModel):
-    ontology: bool = False
-
-
-class SubmissionPreviewRead(BaseModel):
-    project_id: str
-    source_count: int
-    derivative_count: int
-    total_bytes: int
-    sdrf_status: str
-    sdrf_revision: int | None
-    mapped_rows: int
-    unmapped_rows: int
-    ready: bool
+class DatasetChoice(BaseModel):
+    sdrf: str = Field(max_length=36, description="auto, none, or the ID of one of the dataset's SDRF files")

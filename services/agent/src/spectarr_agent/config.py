@@ -53,7 +53,6 @@ class AgentConfig:
     agent_name: str | None = None
     run_id: str | None = None
     experiment_id: str | None = None
-    sample_id: str | None = None
     instrument_id: str | None = None
     poll_interval_seconds: float = 10.0
     stability_seconds: float = 120.0
@@ -142,7 +141,6 @@ def load_config(path: Path | None = None, overrides: dict[str, Any] | None = Non
         "agent_name": "SPECTARR_AGENT_NAME",
         "run_id": "SPECTARR_AGENT_RUN_ID",
         "experiment_id": "SPECTARR_AGENT_EXPERIMENT_ID",
-        "sample_id": "SPECTARR_AGENT_SAMPLE_ID",
         "instrument_id": "SPECTARR_AGENT_INSTRUMENT_ID",
         "state_db": "SPECTARR_AGENT_STATE_DB",
         "log_file": "SPECTARR_AGENT_LOG_FILE",

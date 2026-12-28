@@ -12,8 +12,6 @@ Page and control names below are those of the interface at the time. Version 0.6
 - Structured API validation errors display field messages. All file downloads handle expired sessions consistently. A late unauthorized response cannot erase a newer login.
 - Signing out clears the local session even when the server request fails.
 - Unsupported settings sections fall back to Security. Viewer accounts cannot open administrator pages or import screens, edit project metadata, or queue processing. Integration pages avoid administrator-only requests for viewers.
-- SDRF validation and export first save current table edits. Table changes invalidate old validation, package download requires a validated saved revision, column headings retain focus while typing, and imports can retry the same file.
-- Project metadata editors reset when the project route changes.
 - Processing preview changes discard prior results and ignore late responses. Failed previews cannot queue jobs. Clearing all selected profiles stays cleared.
 - Metadata-only automation rules work. Editing simple profile settings preserves advanced filters. Named conversion presets constrain the output format.
 - Expanded processing batches refresh during active work and display detail request failures.
@@ -38,7 +36,7 @@ The live Chromium checks cover:
 | Navigation | Main pages, mobile menu, dialog focus and Escape, failed project list and Retry, global search, grid/list switching, unknown run tabs, missing routes, expired sessions |
 | Projects and imports | Create project, local single and batch upload, lost upload response retry without duplicate sources, CSV export, move run, empty and populated experiment deletion, active-job deletion protection and cancellation recovery |
 | Spectra | Run tabs, source download, build persistent catalog, render centroid spectrum |
-| SDRF | Save project, generate table, edit headers and cells, save, validate current edits, export content, add and remove rows and columns, failed import and same-file retry, repository ZIP download with source bytes and SHA-256 verification |
+| Descriptions | Save project, set values of a run, export the SDRF content |
 | Processing | Create profile, preset format restriction, metadata-only rule, disable rule, clear selections, failed preview recovery, queue batch, cancel queued jobs, retry failed and cancelled batches, Activity queued-job cancellation |
 | Accounts | Create viewer, disable and enable, create and revoke API token, add and remove project membership, password mismatch and successful change, sign-out during network failure |
 | Permissions | Administrator route redirects, unauthorized settings fallback, permitted viewer project access, disabled viewer metadata and processing controls, source download availability |

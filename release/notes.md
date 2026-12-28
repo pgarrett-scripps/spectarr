@@ -1,34 +1,19 @@
-# Spectarr 0.8.0
+# Spectarr 0.9.0
 
-Spectarr 0.8.0 reads the instrument, the acquisition date and the method (DDA, DIA or PRM) from each original file, and makes them searchable.
+Spectarr 0.9.0 describes every run on its own, so people and agents find it by organism, tissue or condition without opening files or tables.
 
-- **Search** covers instrument, method, organism, tissue, disease and label, besides names and files. Every word must match.
-- **SDRF tables** get these values in the standard columns. Values that you entered or imported are never replaced.
-- **`spectarr find`** searches the library from the command line, and the MCP tool `search_runs` takes the same filters.
+- **Datasets:** give a run an ID such as `PXD070049`, and Spectarr gets its published description from PRIDE.
+- **Set values** on any selection of runs, on the website, with `spectarr set`, or as an agent. Your value wins, and the published one and the one from the file stay visible.
+- **SDRF** is a download for any selection of runs, in version 2.0.0, checked with the official validator.
 
-Some files do not state every value. Spectarr leaves those empty and never guesses. The date is the one the instrument showed when the run started.
-
-Version 0.7.2 stores a SCIEX run as one run. SCIEX runs imported by an older version have to be imported again.
-
-Version 0.7.1 added `spectarr link`, which fills a folder with links to a project's original files in a mounted library, so scripts can use them without a copy. It also fixed `spectarr push` for vendor folders that contain read-only folders.
-
-Version 0.7.0 added direct transfer for large files:
-
-- **`spectarr push`** sends files and vendor folders straight to the storage machine and imports them. An interrupted copy continues where it stopped.
-- **`spectarr get`** fetches the files of a run, experiment or project the same way.
-- **No second copy:** pushed files are linked into the library.
-- **AI agents** can import transferred files through two new MCP tools.
-
-Setup is described in `file-transfer.md`. The full list is in the changelog.
+Samples, the project SDRF table and the repository package are gone. See `describing-runs.md`.
 
 ## Upgrading
 
-Back up and verify the installation before updating. When updating from 0.6.2 or older, `compose.yaml` has two new optional settings, `SPECTARR_RSYNC_INCOMING` and `SPECTARR_RSYNC_LIBRARY`. Replace the old `compose.yaml` to use them.
+Replace `compose.yaml`. If your `.env` sets `SPECTARR_LIBRARY_FILENAME_TEMPLATE`, remove `{sample_name}` from it. Files that are already in the library keep their names.
 
-The database gets two new columns at the first start. Existing runs are then read in the background, which takes a few seconds per file.
-
-When updating from 0.6.1 or older, every mzML file is indexed again in the background, one at a time. A file's scan list is unavailable until its turn. A test library with 312 mzML files (102 GB) takes about 7 hours.
+Existing project SDRF tables are deleted. Dataset IDs come from what agents and PRIDE downloads recorded, and from experiments that are named after one dataset. PRIDE is then asked in the background, one dataset at a time.
 
 ## Operational limits
 
-The limits in the 0.5.0 release notes still apply. Vendor reading was tested on real Thermo RAW, Bruker timsTOF and SCIEX `.wiff` files. When two people edit the same project's sample table, the last save wins.
+The limits in the 0.5.0 release notes still apply. Vendor reading was tested on real Thermo RAW, Bruker timsTOF and SCIEX `.wiff` files. Only PRIDE is asked for SDRF files. For other repositories, upload the file yourself.

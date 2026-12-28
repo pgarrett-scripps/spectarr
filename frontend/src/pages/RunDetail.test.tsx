@@ -26,7 +26,14 @@ const run: Run = {
   name: 'Alpha run',
   projectName: 'Proteomics study',
   experimentName: 'Control cohort',
-  sampleName: 'Sample A',
+  dataset: 'PXD000001',
+  about: { sample: 'Sample A', tissue: 'liver' },
+  given: { tissue: 'liver' },
+  values: [
+    { column: 'source name', name: 'sample', value: 'Sample A', source: 'published' },
+    { column: 'characteristics[organism part]', name: 'tissue', value: 'liver', source: 'given', replaces: 'colon' },
+    { column: 'characteristics[age]', value: '8W', source: 'published' }
+  ],
   instrument: 'Orbitrap',
   acquiredAt: '2026-08-20T00:00:00Z',
   importedAt: '2026-08-21T00:00:00Z',
@@ -76,7 +83,10 @@ describe('run pages', () => {
     } })
     open()
     await screen.findByRole('heading', { name: 'Alpha run' })
-    expect(screen.getByText('Sample', { selector: 'dt' }).nextElementSibling).toHaveTextContent('Sample A')
+    expect(screen.getByText('Sample', { selector: 'dt' }).nextElementSibling).toHaveTextContent('Sample ASDRF')
+    expect(screen.getByText('Tissue', { selector: 'dt' }).nextElementSibling).toHaveTextContent('liver instead of colonYou')
+    expect(screen.getByText('Age')).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'PXD000001' })).toHaveAttribute('href', '/runs?dataset=PXD000001')
     expect(screen.queryByText('Instrument', { selector: 'dt' })).not.toBeInTheDocument()
     expect(screen.queryByText('Acquired', { selector: 'dt' })).not.toBeInTheDocument()
     expect(screen.getByText('Spectra', { selector: 'dt' }).nextElementSibling).toHaveTextContent('0')

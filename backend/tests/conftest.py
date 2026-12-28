@@ -51,15 +51,10 @@ async def hierarchy(client: AsyncClient) -> dict[str, str]:
         "/api/v1/experiments",
         json={"project_id": project["id"], "name": "Benchmark"},
     )).json()
-    sample = (await client.post(
-        "/api/v1/samples",
-        json={"experiment_id": experiment["id"], "name": "HeLa"},
-    )).json()
     run = (await client.post(
         "/api/v1/runs",
         json={
             "experiment_id": experiment["id"],
-            "sample_id": sample["id"],
             "name": "hela-01",
             "source_class": "open",
         },
@@ -67,7 +62,6 @@ async def hierarchy(client: AsyncClient) -> dict[str, str]:
     return {
         "project_id": project["id"],
         "experiment_id": experiment["id"],
-        "sample_id": sample["id"],
         "run_id": run["id"],
     }
 

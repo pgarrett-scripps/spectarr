@@ -2,6 +2,16 @@
 
 All notable changes to Spectarr will be documented in this file. Releases follow Semantic Versioning.
 
+## 0.9.0 - 2026-12-27
+
+- Give each run its own description in three layers: what you or an agent set, the rows of its dataset's SDRF file, and what the original file says. The layers never overwrite each other, and the run page shows the source of each value.
+- Give runs a dataset ID. Spectarr gets the title and SDRF files of a PRIDE dataset on its own and matches rows to runs by file name. The new Datasets page shows which SDRF file is used and lets you choose or upload another.
+- Set values for a selection of runs on the website, with `spectarr set`, with `push --set`, or through the MCP tool `set_run_values`.
+- Download any selection of runs as SDRF 2.0.0, checked with the official validator, with a list of what is missing. Also as `spectarr sdrf` and the MCP tool `get_sdrf`.
+- Filter runs by dataset, and show organism, tissue and disease in the run list.
+- Remove samples, the project SDRF table, the repository package, and the publication fields of a project. Notes such as tissue, donor and condition that agents stored on runs become values.
+- `{sample_name}` is no longer a part of library file names. Remove it from `SPECTARR_LIBRARY_FILENAME_TEMPLATE`.
+
 ## 0.8.0 - 2026-12-27
 
 - Read the instrument, the acquisition date and the acquisition method (DDA, DIA or PRM) from each original file. Existing runs are read in the background after the update.

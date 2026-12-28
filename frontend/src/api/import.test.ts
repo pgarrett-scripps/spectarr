@@ -24,12 +24,10 @@ afterEach(() => {
 })
 
 const destination = { projectId: 'project-1', experimentId: 'experiment-1' }
-const values = { projectName: 'Study', experimentName: 'Cohort', sampleName: 'QC', runName: 'one', destination, idempotencyKey: 'import-key' }
+const values = { projectName: 'Study', experimentName: 'Cohort', dataset: ' PXD000001 ', runName: 'one', destination, idempotencyKey: 'import-key' }
 
 function importFetch() {
-  const fetchMock = vi.fn().mockImplementation((url: string) => Promise.resolve(new Response(JSON.stringify(
-    url.includes('/samples') ? [{ id: 'sample-1', name: 'QC' }] : { id: 'run-1' }
-  ), { status: 200 })))
+  const fetchMock = vi.fn().mockImplementation(async () => new Response(JSON.stringify({ id: 'run-1' }), { status: 200 }))
   vi.stubGlobal('fetch', fetchMock)
   return fetchMock
 }
@@ -62,7 +60,7 @@ describe('import API', () => {
     expect(xhr.setRequestHeader).toHaveBeenCalledWith('Idempotency-Key', 'import-key')
     expect(fetchMock).toHaveBeenLastCalledWith('/api/v1/runs', expect.objectContaining({
       headers: expect.objectContaining({ 'Idempotency-Key': 'import-key' }),
-      body: JSON.stringify({ experiment_id: 'experiment-1', sample_id: 'sample-1', name: 'one', source_class: 'open' })
+      body: JSON.stringify({ experiment_id: 'experiment-1', name: 'one', dataset: 'PXD000001', source_class: 'open' })
     }))
     xhr.upload.onprogress({ loaded: 5, total: 10, lengthComputable: true })
     expect(progress).toHaveBeenLastCalledWith({ phase: 'Uploading', percent: 50 })

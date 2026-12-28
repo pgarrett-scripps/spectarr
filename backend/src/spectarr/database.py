@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 
-from sqlalchemy import create_engine, event
+from sqlalchemy import create_engine, event, text
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
 from .config import get_settings
@@ -33,6 +33,13 @@ def make_engine(database_url: str):
 
 engine = make_engine(get_settings().database_url)
 SessionLocal = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+
+
+def lock_for_change(session: Session) -> None:
+    """Take SQLite's write lock before reading. Otherwise two changes at the same time undo each other."""
+    # The update matches nothing. It only starts the write transaction.
+    session.execute(text("UPDATE runs SET id = id WHERE id = ''"))
+    session.expire_all()
 
 
 def get_session() -> Iterator[Session]:

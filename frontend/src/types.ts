@@ -330,74 +330,37 @@ export interface Project {
   sizeBytes: number
   updatedAt: string
   systemKey?: string
-  metadata: Record<string, unknown>
-  sdrf?: {
-    status: 'draft' | 'valid' | 'invalid'
-    revision: number
-    rowCount: number
-    sourceFilename?: string
-  }
 }
 
-export interface SdrfRow {
-  id?: string
-  position: number
-  values: string[]
-  sampleId?: string
-  runId?: string
-  artifactId?: string
+export interface RunValue {
+  column: string
+  name?: string
+  value: string
+  source: 'given' | 'published' | 'file'
+  replaces?: string
 }
 
-export interface SdrfValidationMessage {
-  severity: 'error' | 'warning' | 'info'
-  code: string
-  message: string
-  row?: number
-  column?: number
-}
-
-export interface SdrfValidationReport {
+export interface SdrfExport {
+  content: string
+  runs: number
+  rows: number
   valid: boolean
-  engine: string
-  ontology: boolean
-  errorCount: number
-  warningCount: number
-  messages: SdrfValidationMessage[]
+  missing: { column: string, name: string, rows: number }[]
+  messages: { severity: 'error' | 'warning', message: string }[]
 }
 
-export interface SdrfDocument {
+export interface Dataset {
   id: string
-  projectId: string
-  specificationVersion: string
-  templates: string[]
-  columns: string[]
-  rows: SdrfRow[]
-  status: 'draft' | 'valid' | 'invalid'
-  revision: number
-  sourceFilename?: string
-  contentSha256?: string
-  validationEngine?: string
-  validationReport?: SdrfValidationReport
-  createdAt: string
-  updatedAt: string
-}
-
-export interface SdrfTemplate {
-  name: string
-  version: string
-  kind: string
-}
-
-export interface SubmissionPreview {
-  projectId: string
-  sourceCount: number
-  derivativeCount: number
-  totalBytes: number
-  sdrfStatus: string
-  sdrfRevision?: number
-  mappedRows: number
-  unmappedRows: number
-  ready: boolean
+  title: string | null
+  url: string | null
+  runs: number
+  described_runs: number
+  sdrf_choice: string
+  sdrf_file_id: string | null
+  sdrf_files: { id: string, filename: string, uploaded: boolean, matched_runs: number }[]
+  can_look_up: boolean
+  checked_at: string | null
+  error: string | null
 }
 
 export interface Experiment {
@@ -459,7 +422,11 @@ export interface Run {
   name: string
   projectName: string
   experimentName: string
-  sampleName: string
+  dataset?: string
+  about: Record<string, string>
+  given: Record<string, string>
+  values: RunValue[]
+  publishedFile?: string
   instrument: string
   acquisitionMethod?: string
   acquiredAt?: string

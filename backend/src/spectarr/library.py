@@ -16,6 +16,7 @@ from .models import Artifact, ArtifactRole, ArtifactState, Project, Run
 from .storage import LocalArtifactStorage
 from .library_publication import LibraryPublication, sync_directory
 from .run_summary import run_metadata, select_run_extraction, summary_basis
+from .run_values import run_details
 
 
 LIBRARY_SCHEMA = "spectarr.library/v2"
@@ -163,15 +164,11 @@ class LibraryMaterializer:
 
     def artifact_filename(self, artifact: Artifact) -> str:
         run = artifact.run
-        linked_samples = [link.sample for link in run.sample_links]
-        primary_sample = linked_samples[0] if linked_samples else run.sample
         values = {
             "project_name": run.experiment.project.name,
             "project_id": run.experiment.project.id.replace("-", ""),
             "experiment_name": run.experiment.name,
             "experiment_id": run.experiment.id.replace("-", ""),
-            "sample_name": primary_sample.name if primary_sample else "unassigned",
-            "sample_id": primary_sample.id.replace("-", "") if primary_sample else "unassigned",
             "run_name": run.name,
             "run_id": run.id.replace("-", ""),
             "artifact_id": artifact.id.replace("-", ""),
@@ -265,31 +262,6 @@ class LibraryMaterializer:
             for artifact in sorted(run.artifacts, key=lambda item: (isoformat(item.created_at) or "", item.id))
             if artifact.library_path
         ]
-        sample_links = [
-            {
-                "id": link.sample.id,
-                "name": link.sample.name,
-                "label": link.label,
-                "role": link.role,
-                "position": link.position,
-                "metadata": link.sample.metadata_json,
-                "link_metadata": link.metadata_json,
-            }
-            for link in run.sample_links
-        ]
-        if not sample_links and run.sample:
-            sample_links = [
-                {
-                    "id": run.sample.id,
-                    "name": run.sample.name,
-                    "label": "label free sample",
-                    "role": "analyte",
-                    "position": 0,
-                    "metadata": run.sample.metadata_json,
-                    "link_metadata": {},
-                }
-            ]
-        extraction, reason = select_run_extraction(run)
         payload = {
             "schema": LIBRARY_SCHEMA,
             "generated_at": isoformat(datetime.now(timezone.utc)),
@@ -303,19 +275,9 @@ class LibraryMaterializer:
                 "id": run.id,
                 "name": run.name,
                 "source_class": enum_value(run.source_class),
-                "acquired_at": isoformat(run.acquired_at),
-                "instrument_model": run.instrument_model,
-                "acquisition_method": run.acquisition_method,
                 "created_at": isoformat(run.created_at),
-                "metadata": run_metadata(run, extraction),
-                "summary_basis": summary_basis(extraction, reason),
+                **self.run_description(run),
             },
-            "sample": (
-                sample_links[0]
-                if sample_links
-                else None
-            ),
-            "samples": sample_links,
             "instrument": (
                 {
                     "id": run.instrument.id,
@@ -330,6 +292,18 @@ class LibraryMaterializer:
             "artifacts": artifacts,
         }
         return self.storage.write_library_json(self.run_manifest_key(run), payload)
+
+    def run_description(self, run: Run) -> dict:
+        extraction, reason = select_run_extraction(run)
+        return {
+            "dataset": run.dataset,
+            "values": {item["column"]: item["value"] for item in run_details(run)},
+            "instrument_model": run.instrument_model,
+            "acquisition_method": run.acquisition_method,
+            "acquired_at": isoformat(run.acquired_at),
+            "metadata": run_metadata(run, extraction),
+            "summary_basis": summary_basis(extraction, reason),
+        }
 
     def write_project_manifest(self, project: Project) -> Path:
         project_directory = self.project_directory(project)
@@ -356,16 +330,6 @@ class LibraryMaterializer:
                 "path": project_directory.as_posix(),
                 "metadata": project.metadata_json,
             },
-            "sdrf": (
-                {
-                    "status": project.sdrf_document.status,
-                    "revision": project.sdrf_document.revision,
-                    "filename": project.sdrf_document.source_filename,
-                    "sha256": project.sdrf_document.content_sha256,
-                }
-                if project.sdrf_document
-                else None
-            ),
             "naming": {
                 "project_template": self.storage.project_template,
                 "filename_template": self.storage.filename_template,
@@ -380,18 +344,7 @@ class LibraryMaterializer:
                     "id": run.id,
                     "name": run.name,
                     "experiment_id": run.experiment_id,
-                    "sample_id": run.sample_id,
-                    "sample_name": run.sample.name if run.sample else None,
-                    "samples": [
-                        {
-                            "id": link.sample.id,
-                            "name": link.sample.name,
-                            "label": link.label,
-                            "role": link.role,
-                            "position": link.position,
-                        }
-                        for link in run.sample_links
-                    ],
+                    "dataset": run.dataset,
                     "instrument_id": run.instrument_id,
                     "instrument_model": run.instrument_model,
                     "acquisition_method": run.acquisition_method,
@@ -512,14 +465,10 @@ class LibraryMaterializer:
             recorded = payload.get("run", {})
             if recorded.get("id") != run.id:
                 raise ValueError(f"Manifest identity does not match run {run.id}")
-            result, reason = select_run_extraction(run)
-            corrected = {
-                **recorded,
-                "metadata": run_metadata(run, result),
-                "summary_basis": summary_basis(result, reason),
-                "acquired_at": isoformat(run.acquired_at),
-            }
-            if corrected != recorded:
+            corrected = {**recorded, **self.run_description(run)}
+            outdated = {"sample", "samples"} & payload.keys()
+            if corrected != recorded or outdated:
+                payload = {key: value for key, value in payload.items() if key not in outdated}
                 payload["run"] = corrected
                 payload["generated_at"] = isoformat(datetime.now(timezone.utc))
                 self.storage.write_library_json(key, payload)

@@ -253,84 +253,16 @@ describe('API client', () => {
     expect(run.artifacts[0].format).toBe('MGF')
   })
 
-  it('preserves ordered SDRF columns and connects project metadata actions', async () => {
-    const document = {
-      id: 'sdrf-1',
-      project_id: 'project-1',
-      specification_version: 'v1.1.0',
-      templates: ['ms-proteomics v1.1.0'],
-      columns: ['source name', 'comment[sdrf template]', 'comment[sdrf template]'],
-      rows: [{ position: 0, values: ['sample-1', 'ms-proteomics v1.1.0', 'human v1.1.0'] }],
-      status: 'draft',
-      revision: 2,
-      validation_report: {},
-      created_at: '2026-08-25T00:00:00Z',
-      updated_at: '2026-08-25T00:00:00Z'
-    }
-    const fetchMock = vi.fn().mockImplementation((url: string) => Promise.resolve(new Response(JSON.stringify(
-      url.endsWith('/validate')
-        ? { valid: true, engine: 'sdrf-pipelines', ontology: false, error_count: 0, warning_count: 0, messages: [] }
-        : document
-    ), { status: 200 })))
+  it('sets values and exports SDRF for a selection of runs', async () => {
+    const fetchMock = vi.fn().mockImplementation(async () => new Response('{}', { status: 200 }))
     vi.stubGlobal('fetch', fetchMock)
-
-    const normalized = await api.projectSdrf('project-1')
-    expect(normalized.columns).toEqual(document.columns)
-    await api.saveProjectSdrf('project-1', normalized)
-    await api.generateProjectSdrf('project-1')
-    await api.validateProjectSdrf('project-1', false)
-
-    expect(fetchMock.mock.calls.map(([url, init]) => [url, init?.method])).toEqual([
-      ['/api/v1/projects/project-1/sdrf', undefined],
-      ['/api/v1/projects/project-1/sdrf', 'PUT'],
-      ['/api/v1/projects/project-1/sdrf/generate', 'POST'],
-      ['/api/v1/projects/project-1/sdrf/validate', 'POST']
+    await api.setRunValues(['r1'], { tissue: 'colon' }, 'PXD000001')
+    await api.exportSdrf(['r1', 'r2'])
+    expect(fetchMock.mock.calls.map(([url, init]) => [url, init.method, JSON.parse(init.body)])).toEqual([
+      ['/api/v1/runs/values', 'PATCH', { run_ids: ['r1'], values: { tissue: 'colon' }, dataset: 'PXD000001' }],
+      ['/api/v1/runs/sdrf', 'POST', { run_ids: ['r1', 'r2'] }]
     ])
-    const savedBody = JSON.parse(String(fetchMock.mock.calls[1][1]?.body))
-    expect(savedBody.columns).toEqual(document.columns)
-    expect(savedBody.rows[0].values).toEqual(document.rows[0].values)
   })
-})
-
-describe('complete library pagination', () => {
-  afterEach(() => vi.restoreAllMocks())
-
-  it('loads older runs for exports while preserving project and search filters', async () => {
-    const fetchMock = vi.fn().mockImplementation(async (url: string) => {
-      const query = new URL(url, 'http://localhost').searchParams
-      expect(query.get('project_id')).toBe('older-project')
-      expect(query.get('query')).toBe('sample')
-      const second = query.get('offset') === '1'
-      return new Response(JSON.stringify({
-        items: [{ id: second ? 'older-run' : 'newer-run', name: 'sample', artifacts: [] }],
-        total: 2,
-        next_offset: second ? null : 1,
-        experiment_counts: {}
-      }))
-    })
-    vi.stubGlobal('fetch', fetchMock)
-    const runs = await api.runs({ projectId: 'older-project', query: 'sample' })
-    expect(runs.map(run => run.id)).toEqual(['newer-run', 'older-run'])
-    expect(fetchMock).toHaveBeenCalledTimes(2)
-  })
-
-  it('loads project selectors beyond the first hundred records', async () => {
-    const fetchMock = vi.fn().mockImplementation(async (url: string) => {
-      const offset = Number(new URL(url, 'http://localhost').searchParams.get('offset'))
-      return new Response(JSON.stringify(Array.from({ length: offset === 0 ? 100 : 1 }, (_, index) => ({
-        id: `project-${offset + index}`, name: `Project ${offset + index}`
-      }))))
-    })
-    vi.stubGlobal('fetch', fetchMock)
-    const projects = await api.projects()
-    expect(projects).toHaveLength(101)
-    expect(projects[100].id).toBe('project-100')
-  })
-})
-
-afterEach(() => {
-  vi.unstubAllGlobals()
-  clearAccessToken()
 })
 
 it('formats structured validation errors into readable field messages', async () => {
@@ -340,10 +272,10 @@ it('formats structured validation errors into readable field messages', async ()
   await expect(request('/projects')).rejects.toThrow('name: String should have at least 1 character')
 })
 
-it('expires authenticated SDRF downloads consistently', async () => {
+it('expires authenticated downloads consistently', async () => {
   setAccessToken('expired-export')
   vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({ detail: 'Session expired' }), { status: 401 })))
-  await expect(api.downloadProjectSdrf('project')).rejects.toThrow('Session expired')
+  await expect(downloadArtifact('artifact')).rejects.toThrow('Session expired')
   expect(getAccessToken()).toBeNull()
 })
 

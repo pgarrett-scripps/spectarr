@@ -9,8 +9,8 @@ The dashboard must not present a state-changing control unless it calls a real A
 | Create project | `POST /api/v1/projects` |
 | Add project member | `POST /api/v1/projects/{project_id}/memberships` |
 | Remove project member | `DELETE /api/v1/projects/{project_id}/memberships/{membership_id}` |
-| Import run by upload | Project, experiment, sample, and run creation followed by `POST /api/v1/runs/{run_id}/artifacts/upload` |
-| Import run by server path | Project, experiment, sample, and run creation followed by `POST /api/v1/runs/{run_id}/artifacts/import` |
+| Import run by upload | Project, experiment, and run creation followed by `POST /api/v1/runs/{run_id}/artifacts/upload` |
+| Import run by server path | Project, experiment, and run creation followed by `POST /api/v1/runs/{run_id}/artifacts/import` |
 | Download artifact | `GET /api/v1/artifacts/{artifact_id}/download` |
 | Preview a conversion | `POST /api/v1/processing-batches/preview` |
 | Convert runs | `POST /api/v1/processing-batches` |
@@ -31,13 +31,12 @@ The dashboard must not present a state-changing control unless it calls a real A
 | Change password and revoke other sessions | `POST /api/v1/auth/password` |
 | Create API token | `POST /api/v1/tokens` |
 | Revoke API token | `DELETE /api/v1/tokens/{token_id}` |
-| Save project submission metadata | `PATCH /api/v1/projects/{project_id}` |
-| Generate project SDRF | `POST /api/v1/projects/{project_id}/sdrf/generate` |
-| Import project SDRF | `POST /api/v1/projects/{project_id}/sdrf/import` |
-| Save ordered SDRF table | `PUT /api/v1/projects/{project_id}/sdrf` |
-| Validate SDRF | `POST /api/v1/projects/{project_id}/sdrf/validate` |
-| Export SDRF TSV | `GET /api/v1/projects/{project_id}/sdrf/export` |
-| Download repository package | `GET /api/v1/projects/{project_id}/submission/export` |
+| Save project name and description | `PATCH /api/v1/projects/{project_id}` |
+| Set values of runs | `PATCH /api/v1/runs/values` |
+| Download SDRF for runs | `POST /api/v1/runs/sdrf` |
+| Choose the SDRF file of a dataset | `PATCH /api/v1/datasets/{dataset_id}` |
+| Upload an SDRF file | `POST /api/v1/datasets/{dataset_id}/sdrf` |
+| Check PRIDE again | `POST /api/v1/datasets/{dataset_id}/refresh` |
 | Create webhook | `POST /api/v1/webhooks` |
 | Enable or disable webhook | `PATCH /api/v1/webhooks/{webhook_id}` |
 | Delete webhook | `DELETE /api/v1/webhooks/{webhook_id}` |

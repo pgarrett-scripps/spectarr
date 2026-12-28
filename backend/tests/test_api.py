@@ -54,6 +54,12 @@ async def test_health_and_openapi(client: AsyncClient) -> None:
         "/api/v1/inbox": {"get"},
         "/api/v1/runs/bulk-assignment": {"post"},
         "/api/v1/runs/{run_id}/assignment": {"patch"},
+        "/api/v1/runs/values": {"patch"},
+        "/api/v1/runs/sdrf": {"post"},
+        "/api/v1/datasets": {"get"},
+        "/api/v1/datasets/{dataset_id}": {"patch"},
+        "/api/v1/datasets/{dataset_id}/sdrf": {"post"},
+        "/api/v1/datasets/{dataset_id}/refresh": {"post"},
         "/api/v1/automation-rules": {"post"},
         "/api/v1/automation-rules/{rule_id}": {"patch"},
         "/api/v1/users": {"post"},
@@ -66,13 +72,6 @@ async def test_health_and_openapi(client: AsyncClient) -> None:
         "/api/v1/experiments/{experiment_id}": {"delete"},
         "/api/v1/storage/reclaim/preview": {"post"},
         "/api/v1/storage/reclaim": {"post"},
-        "/api/v1/projects/{project_id}/sdrf": {"get", "put"},
-        "/api/v1/projects/{project_id}/sdrf/import": {"post"},
-        "/api/v1/projects/{project_id}/sdrf/generate": {"post"},
-        "/api/v1/projects/{project_id}/sdrf/validate": {"post"},
-        "/api/v1/projects/{project_id}/sdrf/export": {"get"},
-        "/api/v1/projects/{project_id}/submission/preview": {"get"},
-        "/api/v1/projects/{project_id}/submission/export": {"get"},
     }
     for path, methods in dashboard_operations.items():
         assert methods.issubset(schema["paths"][path])
@@ -98,22 +97,6 @@ async def test_health_exposes_configured_mcp_endpoint(client: AsyncClient, monke
     assert response.json()["mcp_public_url"] == "https://spectarr.example/agent/mcp"
 
 
-async def test_rejects_sample_from_another_experiment(client: AsyncClient, hierarchy: dict[str, str]) -> None:
-    experiment = (await client.post(
-        "/api/v1/experiments",
-        json={"project_id": hierarchy["project_id"], "name": "Other"},
-    )).json()
-    response = await client.post(
-        "/api/v1/runs",
-        json={
-            "experiment_id": experiment["id"],
-            "sample_id": hierarchy["sample_id"],
-            "name": "invalid-run",
-        },
-    )
-    assert response.status_code == 422
-
-
 async def test_upload_is_content_addressed_and_downloadable(
     client: AsyncClient, hierarchy: dict[str, str]
 ) -> None:
@@ -134,7 +117,7 @@ async def test_upload_is_content_addressed_and_downloadable(
     assert [item["id"] for item in global_artifacts] == [artifact["id"]]
 
     assert "/mzml/" in artifact["library_path"]
-    assert artifact["library_path"].endswith(f"hela-01__HeLa__{hierarchy['run_id'].replace('-', '')[:8]}.mzML")
+    assert artifact["library_path"].endswith(f"hela-01__{hierarchy['run_id'].replace('-', '')[:8]}.mzML")
     location = (await client.get(f"/api/v1/artifacts/{artifact['id']}/location")).json()
     assert "/mzml/" in location["path"]
     manifest = (await client.get(f"/api/v1/runs/{hierarchy['run_id']}/manifest")).json()
@@ -162,7 +145,7 @@ async def test_duplicate_filenames_get_stable_collision_suffix_and_rebuild(
         files={"file": ("sample.mgf", b"second")},
         data={"role": "source"},
     )).json()
-    base_name = f"hela-01__HeLa__{hierarchy['run_id'].replace('-', '')[:8]}"
+    base_name = f"hela-01__{hierarchy['run_id'].replace('-', '')[:8]}"
     assert first["library_path"].endswith(f"/mgf/{base_name}.mgf")
     assert second["library_path"].endswith(
         f"/mgf/{base_name}__{second['id'].replace('-', '')[:8]}.mgf"
@@ -359,7 +342,7 @@ async def test_directory_import_creates_canonical_manifest(
     ]
     location = (await client.get(f"/api/v1/artifacts/{artifact['id']}/location")).json()
     assert location["is_bundle"] is True
-    expected_name = f"hela-01__HeLa__{hierarchy['run_id'].replace('-', '')[:8]}.d"
+    expected_name = f"hela-01__{hierarchy['run_id'].replace('-', '')[:8]}.d"
     assert location["path"].endswith(f"/raw/{expected_name}")
     assert location["relative_path"].endswith(f"/raw/{expected_name}")
     assert artifact["library_path"].endswith(f"/raw/{expected_name}")

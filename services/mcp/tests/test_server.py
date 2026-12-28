@@ -114,11 +114,11 @@ class SpectarrMcpServerTests(unittest.TestCase):
         api = FakeApi()
         SpectarrMcpServer(api).call_tool("search_runs", {
             "project_id": "project-1", "experiment_id": "experiment-1",
-            "sample_id": "sample-1", "offset": 25, "limit": 10, "instrument": "timsTOF", "method": "DIA",
+            "dataset": "PXD000001", "offset": 25, "limit": 10, "instrument": "timsTOF", "method": "DIA",
         })
         self.assertEqual(api.calls[0][2], {
             "query": None, "project_id": "project-1", "experiment_id": "experiment-1",
-            "sample_id": "sample-1", "offset": 25, "limit": 10, "page": True, "instrument": "timsTOF", "method": "DIA",
+            "dataset": "PXD000001", "offset": 25, "limit": 10, "page": True, "instrument": "timsTOF", "method": "DIA",
         })
 
     def test_invalid_discovery_arguments_never_reach_api(self) -> None:
@@ -160,40 +160,23 @@ class SpectarrMcpServerTests(unittest.TestCase):
             ],
         )
 
-    def test_sdrf_resources_and_read_tools_use_public_api(self) -> None:
-        api = FakeApi()
-        server = SpectarrMcpServer(api)
-        server.read_resource("spectarr://projects/project-1/sdrf")
-        server.read_resource("spectarr://projects/project-1/submission")
-        server.call_tool("get_project_sdrf", {"project_id": "project-1"})
-        server.call_tool("get_submission_readiness", {"project_id": "project-1"})
-        self.assertEqual(
-            [call[1] for call in api.calls],
-            [
-                "/api/v1/projects/project-1/sdrf",
-                "/api/v1/projects/project-1/submission/preview",
-                "/api/v1/projects/project-1/sdrf",
-                "/api/v1/projects/project-1/submission/preview",
-            ],
-        )
-
-    def test_sdrf_write_tools_require_confirmation_and_call_api(self) -> None:
+    def test_datasets_values_and_sdrf(self) -> None:
         api = FakeApi()
         server = SpectarrMcpServer(api, allow_writes=True)
-        server.call_tool("generate_project_sdrf", {"project_id": "project-1", "confirm": True})
-        server.call_tool(
-            "validate_project_sdrf",
-            {"project_id": "project-1", "ontology": True, "confirm": True},
-        )
-        self.assertEqual(
-            api.calls,
-            [
-                ("POST", "/api/v1/projects/project-1/sdrf/generate", {}),
-                ("POST", "/api/v1/projects/project-1/sdrf/validate", {"ontology": True}),
-            ],
-        )
+        server.call_tool("list_datasets", {})
+        server.call_tool("get_sdrf", {"run_ids": ["r1", "r2"]})
+        change = {"run_ids": ["r1"], "values": {"organism": "Homo sapiens"}, "dataset": "PXD000001"}
+        server.call_tool("set_run_values", {**change, "confirm": True})
+        self.assertEqual(api.calls, [
+            ("GET", "/api/v1/datasets", None),
+            ("POST", "/api/v1/runs/sdrf", {"run_ids": ["r1", "r2"]}),
+            ("PATCH", "/api/v1/runs/values", change),
+        ])
         with self.assertRaises(PermissionError):
-            server.call_tool("generate_project_sdrf", {"project_id": "project-1"})
+            server.call_tool("set_run_values", change)
+        for wrong in ({"values": {"organism": 1}}, {"values": ["organism"]}, {}):
+            with self.assertRaises(ValueError):
+                server.call_tool("set_run_values", {"run_ids": ["r1"], "confirm": True, **wrong})
 
     def test_read_latest_extraction_resource(self) -> None:
         api = FakeApi()

@@ -1,4 +1,4 @@
-import type { BackupPolicy, BackupStatus, ApiToken, Artifact, ArtifactFormat, AuthConfiguration, AutomationRule, ConversionFormat, CurrentUser, Experiment, ExperimentDeletionPreview, ExtractionSummary, Instrument, InstrumentAgent, Job, JobGroup, JobPage, OverviewData, PaginatedResponse, ProcessingBatch, ProcessingBatchPreview, ProcessingProfile, Project, ProjectMembership, Run, RunStatus, SdrfDocument, SdrfTemplate, SdrfValidationReport, SpectrumCatalogPage, SpectrumQueryRequest, SpxtacularSpectrum, StorageLocation, StorageReclaimPreview, SubmissionPreview, User, UserRole, WebhookDelivery, WebhookDestination } from '../types'
+import type { BackupPolicy, BackupStatus, ApiToken, Artifact, ArtifactFormat, AuthConfiguration, AutomationRule, ConversionFormat, CurrentUser, Dataset, Experiment, ExperimentDeletionPreview, ExtractionSummary, Instrument, InstrumentAgent, Job, JobGroup, JobPage, OverviewData, PaginatedResponse, ProcessingBatch, ProcessingBatchPreview, ProcessingProfile, Project, ProjectMembership, Run, RunStatus, RunValue, SdrfExport, SpectrumCatalogPage, SpectrumQueryRequest, SpxtacularSpectrum, StorageLocation, StorageReclaimPreview, User, UserRole, WebhookDelivery, WebhookDestination } from '../types'
 
 import { clearResourceCache } from './resourceCache'
 
@@ -107,7 +107,7 @@ export interface ImportRunValues {
   projectId?: string
   projectName: string
   experimentName: string
-  sampleName: string
+  dataset?: string
   runName: string
   destination?: ImportDestination
   sourcePath?: string
@@ -193,6 +193,7 @@ export interface RunListQuery {
   assignmentStatus?: string
   instrument?: string
   method?: string
+  dataset?: string
   offset?: number
   limit?: number
 }
@@ -204,6 +205,7 @@ export interface RunPage {
   experimentCounts: Record<string, number>
   instruments: string[]
   methods: string[]
+  datasets: string[]
 }
 
 async function allPages<T>(path: string): Promise<T[]> {
@@ -229,8 +231,9 @@ async function runPage(values: RunListQuery = {}): Promise<RunPage> {
   if (values.assignmentStatus) parameters.set('assignment_status', values.assignmentStatus)
   if (values.instrument) parameters.set('instrument', values.instrument)
   if (values.method) parameters.set('method', values.method)
-  const page = await request<{ items: unknown[], total: number, next_offset: number | null, experiment_counts: Record<string, number>, instruments: string[], methods: string[] }>(`/runs?${parameters}`)
-  return { items: page.items.map(item => normalizeRun(item)), total: page.total, nextOffset: page.next_offset, experimentCounts: page.experiment_counts, instruments: page.instruments, methods: page.methods }
+  if (values.dataset) parameters.set('dataset', values.dataset)
+  const page = await request<{ items: unknown[], total: number, next_offset: number | null, experiment_counts: Record<string, number>, instruments: string[], methods: string[], datasets: string[] }>(`/runs?${parameters}`)
+  return { items: page.items.map(item => normalizeRun(item)), total: page.total, nextOffset: page.next_offset, experimentCounts: page.experiment_counts, instruments: page.instruments, methods: page.methods, datasets: page.datasets }
 }
 
 async function allRuns(values: RunListQuery = {}): Promise<Run[]> {
@@ -347,7 +350,11 @@ function normalizeRun(value: unknown, artifacts?: unknown[]): Run {
     name: textValue(item.name, 'Unnamed run'),
     projectName: textValue(item.projectName, textValue(metadata.project_name, 'Unassigned')),
     experimentName: textValue(item.experimentName, textValue(metadata.experiment_name, 'Unassigned')),
-    sampleName: textValue(item.sampleName, textValue(metadata.sample_name, 'Unassigned')),
+    dataset: textValue(item.dataset) || undefined,
+    about: recordValue(item.about) as Record<string, string>,
+    given: recordValue(item.given) as Record<string, string>,
+    values: Array.isArray(item.values) ? item.values as RunValue[] : [],
+    publishedFile: textValue(item.published_file) || undefined,
     instrument: textValue(item.instrument, textValue(metadata.instrument, 'Unknown')),
     acquisitionMethod: textValue(item.acquisitionMethod) || undefined,
     acquiredAt: textValue(item.acquiredAt ?? item.acquired_at) || undefined,
@@ -382,7 +389,6 @@ function normalizeFormat(value: unknown): ArtifactFormat {
 
 function normalizeProject(value: unknown): Project {
   const item = recordValue(value)
-  const sdrf = recordValue(item.sdrf)
   return {
     id: textValue(item.id),
     name: textValue(item.name, 'Unnamed project'),
@@ -390,80 +396,7 @@ function normalizeProject(value: unknown): Project {
     runCount: numberValue(item.runCount ?? item.run_count),
     sizeBytes: numberValue(item.sizeBytes ?? item.size_bytes),
     updatedAt: textValue(item.updatedAt ?? item.updated_at ?? item.created_at, new Date().toISOString()),
-    systemKey: textValue(item.system_key ?? item.systemKey) || undefined,
-    metadata: recordValue(item.metadata_json ?? item.metadata),
-    sdrf: sdrf.status ? {
-      status: textValue(sdrf.status) as NonNullable<Project['sdrf']>['status'],
-      revision: numberValue(sdrf.revision),
-      rowCount: numberValue(sdrf.row_count ?? sdrf.rowCount),
-      sourceFilename: textValue(sdrf.source_filename ?? sdrf.sourceFilename) || undefined
-    } : undefined
-  }
-}
-
-function normalizeValidation(value: unknown): SdrfValidationReport {
-  const item = recordValue(value)
-  return {
-    valid: Boolean(item.valid),
-    engine: textValue(item.engine, 'spectarr-structural'),
-    ontology: Boolean(item.ontology),
-    errorCount: numberValue(item.error_count ?? item.errorCount),
-    warningCount: numberValue(item.warning_count ?? item.warningCount),
-    messages: (Array.isArray(item.messages) ? item.messages : []).map(value => {
-      const message = recordValue(value)
-      return {
-        severity: textValue(message.severity, 'info') as 'error' | 'warning' | 'info',
-        code: textValue(message.code),
-        message: textValue(message.message),
-        row: typeof message.row === 'number' ? message.row : undefined,
-        column: typeof message.column === 'number' ? message.column : undefined
-      }
-    })
-  }
-}
-
-function normalizeSdrf(value: unknown): SdrfDocument {
-  const item = recordValue(value)
-  return {
-    id: textValue(item.id),
-    projectId: textValue(item.project_id),
-    specificationVersion: textValue(item.specification_version, 'v1.1.0'),
-    templates: stringList(item.templates),
-    columns: stringList(item.columns),
-    rows: (Array.isArray(item.rows) ? item.rows : []).map(value => {
-      const row = recordValue(value)
-      return {
-        id: textValue(row.id) || undefined,
-        position: numberValue(row.position),
-        values: stringList(row.values),
-        sampleId: textValue(row.sample_id) || undefined,
-        runId: textValue(row.run_id) || undefined,
-        artifactId: textValue(row.artifact_id) || undefined
-      }
-    }),
-    status: textValue(item.status, 'draft') as SdrfDocument['status'],
-    revision: numberValue(item.revision, 1),
-    sourceFilename: textValue(item.source_filename) || undefined,
-    contentSha256: textValue(item.content_sha256) || undefined,
-    validationEngine: textValue(item.validation_engine) || undefined,
-    validationReport: Object.keys(recordValue(item.validation_report)).length ? normalizeValidation(item.validation_report) : undefined,
-    createdAt: textValue(item.created_at, new Date().toISOString()),
-    updatedAt: textValue(item.updated_at, new Date().toISOString())
-  }
-}
-
-function normalizeSubmission(value: unknown): SubmissionPreview {
-  const item = recordValue(value)
-  return {
-    projectId: textValue(item.project_id),
-    sourceCount: numberValue(item.source_count),
-    derivativeCount: numberValue(item.derivative_count),
-    totalBytes: numberValue(item.total_bytes),
-    sdrfStatus: textValue(item.sdrf_status),
-    sdrfRevision: numberValue(item.sdrf_revision) || undefined,
-    mappedRows: numberValue(item.mapped_rows),
-    unmappedRows: numberValue(item.unmapped_rows),
-    ready: Boolean(item.ready)
+    systemKey: textValue(item.system_key ?? item.systemKey) || undefined
   }
 }
 
@@ -975,42 +908,22 @@ export const api = {
   },
   projects: async () => (await allPages<unknown>('/projects')).map(normalizeProject),
   project: async (id: string) => normalizeProject(await request(`/projects/${encodeURIComponent(id)}`)),
-  updateProject: async (id: string, values: { name?: string, description?: string, metadata?: Record<string, unknown> }) => normalizeProject(await request(`/projects/${encodeURIComponent(id)}`, {
+  updateProject: async (id: string, values: { name: string, description: string }) => normalizeProject(await request(`/projects/${encodeURIComponent(id)}`, {
     method: 'PATCH',
-    body: JSON.stringify({ name: values.name, description: values.description, metadata_json: values.metadata })
+    body: JSON.stringify(values)
   })),
-  sdrfTemplates: async (): Promise<SdrfTemplate[]> => {
-    const value = recordValue(await request('/sdrf/templates'))
-    return (Array.isArray(value.templates) ? value.templates : []).map(value => {
-      const template = recordValue(value)
-      return { name: textValue(template.name), version: textValue(template.version), kind: textValue(template.kind) }
-    })
-  },
-  projectSdrf: async (projectId: string) => normalizeSdrf(await request(`/projects/${encodeURIComponent(projectId)}/sdrf`)),
-  generateProjectSdrf: async (projectId: string) => normalizeSdrf(await request(`/projects/${encodeURIComponent(projectId)}/sdrf/generate`, { method: 'POST' })),
-  importProjectSdrf: async (projectId: string, file: File, synchronize = true) => {
+  setRunValues: (runIds: string[], values: Record<string, string>, dataset?: string) => request<{ runs: number }>('/runs/values', {
+    method: 'PATCH', body: JSON.stringify({ run_ids: runIds, values, dataset })
+  }),
+  exportSdrf: (runIds: string[]) => request<SdrfExport>('/runs/sdrf', { method: 'POST', body: JSON.stringify({ run_ids: runIds }) }),
+  datasets: () => request<Dataset[]>('/datasets'),
+  chooseSdrf: (id: string, sdrf: string) => request<Dataset>(`/datasets/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify({ sdrf }) }),
+  uploadSdrf: (id: string, file: File) => {
     const body = new FormData()
     body.set('file', file)
-    body.set('synchronize', String(synchronize))
-    return normalizeSdrf(await request(`/projects/${encodeURIComponent(projectId)}/sdrf/import`, { method: 'POST', body }))
+    return request<Dataset>(`/datasets/${encodeURIComponent(id)}/sdrf`, { method: 'POST', body })
   },
-  saveProjectSdrf: async (projectId: string, document: Pick<SdrfDocument, 'columns' | 'rows' | 'templates' | 'sourceFilename'>, synchronize = true) => normalizeSdrf(await request(`/projects/${encodeURIComponent(projectId)}/sdrf`, {
-    method: 'PUT',
-    body: JSON.stringify({
-      columns: document.columns,
-      rows: document.rows.map(row => ({ values: row.values })),
-      templates: document.templates,
-      source_filename: document.sourceFilename,
-      synchronize
-    })
-  })),
-  validateProjectSdrf: async (projectId: string, ontology: boolean) => normalizeValidation(await request(`/projects/${encodeURIComponent(projectId)}/sdrf/validate`, {
-    method: 'POST',
-    body: JSON.stringify({ ontology })
-  })),
-  submissionPreview: async (projectId: string) => normalizeSubmission(await request(`/projects/${encodeURIComponent(projectId)}/submission/preview`)),
-  downloadProjectSdrf: async (projectId: string) => download(`/projects/${encodeURIComponent(projectId)}/sdrf/export`),
-  downloadSubmission: async (projectId: string) => download(`/projects/${encodeURIComponent(projectId)}/submission/export`),
+  refreshDataset: (id: string) => request(`/datasets/${encodeURIComponent(id)}/refresh`, { method: 'POST' }),
   experiments: async (projectId?: string) => (await allPages<unknown>(`/experiments${projectId ? `?project_id=${encodeURIComponent(projectId)}` : ''}`)).map(normalizeExperiment),
   experimentDeletionPreview: async (id: string): Promise<ExperimentDeletionPreview> => {
     const value = recordValue(await request(`/experiments/${encodeURIComponent(id)}/deletion-preview`))
@@ -1062,15 +975,9 @@ export const api = {
     if (Boolean(values.file) === Boolean(values.sourcePath?.trim())) {
       throw new Error('Choose a file or a server path for each run')
     }
-    if (!values.sampleName.trim() || !values.runName.trim()) {
-      throw new Error('Sample and run names are required')
-    }
+    if (!values.runName.trim()) throw new Error('A run name is required')
     values.onProgress?.({ phase: 'Preparing run' })
     const destination = values.destination ?? await prepareImport(values)
-    const sample = await findOrCreateNamed(
-      `/samples?experiment_id=${encodeURIComponent(destination.experimentId)}`, '/samples',
-      values.sampleName.trim(), { experiment_id: destination.experimentId }
-    )
     const lower = (values.file?.name ?? values.sourcePath ?? '').toLowerCase().replace(/\.gz$/, '')
     const sourceClass = lower.endsWith('.mzml') || lower.endsWith('.mzxml')
       ? 'open'
@@ -1080,8 +987,8 @@ export const api = {
       method: 'POST', headers,
       body: JSON.stringify({
         experiment_id: destination.experimentId,
-        sample_id: sample.id,
         name: values.runName.trim(),
+        dataset: values.dataset?.trim() || undefined,
         source_class: sourceClass
       })
     })

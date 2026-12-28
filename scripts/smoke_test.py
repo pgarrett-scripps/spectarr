@@ -6,6 +6,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import subprocess
 import sys
 import time
 import uuid
@@ -46,6 +47,28 @@ def call(
 def json_call(method: str, path: str, payload: object | None = None, token: str | None = None) -> object:
     _status, body, _headers = call(method, path, payload, token)
     return json.loads(body) if body else None
+
+
+def spectarr(token: str, *arguments: str) -> str:
+    """Run the spectarr command from this repository."""
+    source = Path(__file__).resolve().parents[1] / "services/agent/src"
+    result = subprocess.run(
+        [sys.executable, "-c", "import sys; from spectarr_agent.transfer import main; sys.exit(main())", *arguments],
+        env={**os.environ, "PYTHONPATH": str(source), "SPECTARR_URL": BASE_URL.removesuffix("/api/v1"), "SPECTARR_API_KEY": token},
+        capture_output=True, text=True, timeout=120,
+    )
+    if result.returncode:
+        raise RuntimeError(f"spectarr {arguments[0]} failed: {result.stderr}")
+    return result.stdout
+
+
+def check_command(run_id: str, name: str, token: str) -> None:
+    spectarr(token, "set", "organism=Homo sapiens", "tissue=colon", "dataset=smoke", "--run", run_id)
+    found = json.loads(spectarr(token, "find", "colon", name, "--dataset", "smoke", "--json"))
+    if (found["run_id"], found["organism"], found["files"]) != (run_id, "Homo sapiens", [FIXTURE.name]) or not found["bytes"]:
+        raise RuntimeError(f"spectarr find returned the wrong run: {found}")
+    if "Homo sapiens" not in spectarr(token, "sdrf", name):
+        raise RuntimeError("spectarr sdrf left out a value")
 
 
 def external_json_call(url: str, payload: object) -> object:
@@ -188,18 +211,11 @@ def main() -> int:
         {"project_id": project["id"], "name": "Clean room smoke"},
         token,
     )
-    sample = json_call(
-        "POST",
-        "/samples",
-        {"experiment_id": experiment["id"], "name": "Smoke fixture"},
-        token,
-    )
     run = json_call(
         "POST",
         "/runs",
         {
             "experiment_id": experiment["id"],
-            "sample_id": sample["id"],
             "name": f"smoke-{suffix}",
             "source_class": "open",
         },
@@ -216,6 +232,7 @@ def main() -> int:
         lambda value: bool(value.get("latest_extraction")),
         180,
     )
+    check_command(str(run["id"]), str(run["name"]), token)
     spectrum = json_call(
         "GET",
         f"/artifacts/{artifact['id']}/spectrum?ms_level=2&index=0",

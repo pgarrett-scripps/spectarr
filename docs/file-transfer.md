@@ -14,6 +14,7 @@ spectarr get PROJECT_ID --format mzML -o ./data
 - `push` accepts files, vendor folders such as `.d`, and folders that contain them. Each file or vendor folder becomes one run. Your originals stay where they are.
 - A SCIEX run has a `.wiff` file and a `.wiff.scan` file beside it. `push` sends both as one run, with any `.wiff2`, `.wiff.mtd` and `.timeseries.data` files. Name the `.wiff` file or the folder. `get` returns the files side by side.
 - `push` can be repeated. It skips files that it already imported into the same experiment. A file counts as the same when its name, size and modification time match.
+- `push --set tissue=colon --set dataset=PXD000001` describes the new runs. `spectarr set` changes runs that are already in the library.
 - `get` accepts file, run, experiment and project IDs. It fetches the original files unless you choose another format.
 - Add `--json` for one JSON result per file. The exit code is 1 when any file failed.
 
@@ -26,7 +27,7 @@ spectarr find human plasma --instrument timsTOF --method DIA
 spectarr find --project Plasma --after 2026-01-01 --json
 ```
 
-- Every word must match something about the run: its name, files, project, sample, instrument, method, or an SDRF value such as organism, tissue or disease.
+- Every word must match something about the run: its name, files, project, dataset, instrument, method, or a [value](describing-runs.md) such as organism, tissue or disease.
 - `--after` and `--before` take acquisition days and include them. Runs without a known date are left out.
 - Give the run IDs to `spectarr get`.
 

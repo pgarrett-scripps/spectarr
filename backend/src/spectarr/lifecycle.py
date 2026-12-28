@@ -21,7 +21,6 @@ from .models import (
     JobState,
     Project,
     Run,
-    Sample,
     UploadSession,
 )
 from .schemas import DerivedPurgePreviewRequest
@@ -92,7 +91,6 @@ def delete_experiment(
     )
     if run_ids:
         session.execute(delete(Run).where(Run.id.in_(run_ids)))
-    session.execute(delete(Sample).where(Sample.experiment_id == experiment.id))
     session.execute(delete(Experiment).where(Experiment.id == experiment.id))
     session.commit()
 

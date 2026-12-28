@@ -212,7 +212,6 @@ class AcquisitionAgent:
         return None, {
             "experiment_id": self.config.experiment_id,
             "name": name,
-            "sample_id": self.config.sample_id,
             "instrument_id": self.config.instrument_id,
             "source_class": source_class,
             "metadata_json": {"acquisition_filename": candidate.path.name},

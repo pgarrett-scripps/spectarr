@@ -3,7 +3,7 @@ from __future__ import annotations
 import pytest
 from httpx import AsyncClient
 
-from spectarr.run_facts import measured_method, method_code, term_name
+from spectarr.run_values import measured_method, method_code, term_name
 
 pytestmark = pytest.mark.anyio
 
@@ -54,16 +54,21 @@ async def add_source(client: AsyncClient, run_id: str, name: str) -> str:
     return response.json()["id"]
 
 
-async def test_file_values_fill_gaps_and_given_values_win(client: AsyncClient, hierarchy: dict[str, str]) -> None:
-    run_id, project = hierarchy["run_id"], f"/api/v1/projects/{hierarchy['project_id']}"
+async def get_run(client: AsyncClient, run_id: str) -> dict:
+    run = (await client.get(f"/api/v1/runs/{run_id}")).json()
+    run["values"] = {item["column"]: item for item in run["values"]}
+    return run
+
+
+async def set_values(client: AsyncClient, run_ids: list[str], **payload) -> None:
+    response = await client.patch("/api/v1/runs/values", json={"run_ids": run_ids, **payload})
+    assert response.status_code == 200, response.text
+
+
+async def test_your_values_win_and_the_file_keeps_its_own(client: AsyncClient, hierarchy: dict[str, str]) -> None:
+    run_id = hierarchy["run_id"]
     artifact_id = await add_source(client, run_id, "hela-01.raw")
     assert [item["id"] for item in (await client.get("/api/v1/acquisition-queue")).json()] == [artifact_id]
-    # An SDRF table made before the file was read has gaps.
-    table = (await client.post(f"{project}/sdrf/generate")).json()
-    instrument = table["columns"].index("comment[instrument]")
-    method = table["columns"].index("comment[proteomics data acquisition method]")
-    assert table["rows"][0]["values"][instrument] == "not available"
-
     windows = [(400 + 25 * index, 425 + 25 * index) for index in range(24)]
     extracted = await client.post(f"/api/v1/artifacts/{artifact_id}/extraction-results", json={
         "schema_version": "1.0", "extractor": "rawbridge", "extractor_version": "1", "payload": payload(windows, 2400),
@@ -74,33 +79,41 @@ async def test_file_values_fill_gaps_and_given_values_win(client: AsyncClient, h
     })
     assert stored.status_code == 200, stored.text
     assert (await client.get("/api/v1/acquisition-queue")).json() == []
-
-    run = (await client.get(f"/api/v1/runs/{run_id}")).json()
+    run = await get_run(client, run_id)
     # The date is the one the instrument showed, not its UTC equivalent.
     assert (run["instrument"], run["acquisitionMethod"], run["acquiredAt"]) == ("Orbitrap Astral", "DIA", "2026-05-04T23:10:00")
-    filled = (await client.get(f"{project}/sdrf")).json()
-    assert filled["rows"][0]["values"][instrument] == "Orbitrap Astral"
-    assert filled["rows"][0]["values"][method] == "NT=Data-independent acquisition;AC=PRIDE:0000450"
+    assert run["values"]["comment[instrument]"]["source"] == "file"
 
-    rows = [{"values": list(filled["rows"][0]["values"])}]
-    rows[0]["values"][instrument] = "NT=Orbitrap Astral Zoom;AC=MS:1003442"
-    edited = await client.put(f"{project}/sdrf", json={"columns": filled["columns"], "rows": rows})
-    assert edited.status_code == 200, edited.text
-    await client.put(f"/api/v1/artifacts/{artifact_id}/acquisition", json={"instrument": "Orbitrap Astral"})
-    assert (await client.get(f"/api/v1/runs/{run_id}")).json()["instrument"] == "Orbitrap Astral Zoom"
-    regenerated = (await client.post(f"{project}/sdrf/generate")).json()
-    values = dict(zip(regenerated["columns"], regenerated["rows"][0]["values"], strict=True))
-    assert values["comment[instrument]"] == "NT=Orbitrap Astral Zoom;AC=MS:1003442"
-    assert values["comment[acquisition date]"] == "2026-05-04T23:10:00"
+    await set_values(client, [run_id], values={"Instrument": "NT=Orbitrap Astral Zoom;AC=MS:1003442", "date": "2026-05-05", "tissue": " liver  lobe "})
+    # Reading the file again changes nothing that a person set.
+    await client.put(f"/api/v1/artifacts/{artifact_id}/acquisition", json={"instrument": "Orbitrap Astral", "acquired_at": "2026-05-04T23:10:00"})
+    run = await get_run(client, run_id)
+    assert (run["instrument"], run["acquiredAt"], run["about"]["tissue"]) == ("Orbitrap Astral Zoom", "2026-05-05T00:00:00", "liver lobe")
+    assert run["values"]["comment[instrument]"] == {
+        "column": "comment[instrument]", "name": "instrument", "value": "Orbitrap Astral Zoom", "source": "given", "replaces": "Orbitrap Astral",
+    }
+
+    await set_values(client, [run_id], values={"instrument": "", "date": ""})
+    run = await get_run(client, run_id)
+    assert (run["instrument"], run["acquiredAt"], run["about"]["tissue"]) == ("Orbitrap Astral", "2026-05-04T23:10:00", "liver lobe")
 
 
-async def test_search_uses_sdrf_values_and_filters(client: AsyncClient, hierarchy: dict[str, str]) -> None:
-    mouse = (await client.post("/api/v1/samples", json={
-        "experiment_id": hierarchy["experiment_id"], "name": "M1",
-        "metadata_json": {"characteristics[organism]": "Mus musculus", "characteristics[organism part]": "liver"},
-    })).json()
+async def test_an_unreadable_published_date_does_not_hide_the_one_in_the_file(client: AsyncClient, hierarchy: dict[str, str]) -> None:
+    run_id = hierarchy["run_id"]
+    artifact_id = await add_source(client, run_id, "a.raw")
+    await client.put(f"/api/v1/artifacts/{artifact_id}/acquisition", json={"acquired_at": "2020-05-04T10:00:00"})
+    await set_values(client, [run_id], dataset="own")
+    content = b"source name\tcomment[acquisition date]\tcomment[data file]\nS1\t04/05/2020\ta.raw\n"
+    assert (await client.post("/api/v1/datasets/own/sdrf", files={"file": ("x.tsv", content)})).status_code == 200
+    run = await get_run(client, run_id)
+    assert (run["about"]["sample"], run["acquiredAt"]) == ("S1", "2020-05-04T10:00:00")
+    assert run["values"]["comment[acquisition date]"]["source"] == "file"
+
+
+async def test_search_and_filters(client: AsyncClient, hierarchy: dict[str, str]) -> None:
     second = (await client.post("/api/v1/runs", json={
-        "experiment_id": hierarchy["experiment_id"], "sample_id": mouse["id"], "name": "m-02", "source_class": "vendor",
+        "experiment_id": hierarchy["experiment_id"], "name": "m-02", "source_class": "vendor", "dataset": "jpst001069",
+        "values": {"organism": "Mus musculus", "tissue": "liver", "characteristics[age]": "8W"},
     })).json()
     for run_id, name, values in (
         (hierarchy["run_id"], "a.raw", {"instrument": "Q Exactive HF", "method": "DDA", "acquired_at": "2025-01-31T23:30:00"}),
@@ -114,13 +127,29 @@ async def test_search_uses_sdrf_values_and_filters(client: AsyncClient, hierarch
         assert response.status_code == 200, response.text
         return sorted(run["name"] for run in response.json())
 
-    assert await found(query="musculus liver timstof") == ["m-02"]
+    assert await found(query="musculus liver timstof 8w") == ["m-02"]
     assert await found(query="musculus exactive") == []
-    # A key such as characteristics[organism] is not a value.
+    assert await found(query="JPST001069 dia") == ["m-02"]
+    # A name such as characteristics[organism] is not a value.
     assert await found(query="characteristics") == []
+    assert await found(dataset="JPST001069") == ["m-02"]
     assert await found(instrument="timsTOF") == ["m-02"]
     assert await found(method="data-dependent acquisition") == ["hela-01"]
     assert await found(acquired_before="2025-01-31") == ["hela-01"]
     assert await found(acquired_after="2025-02-01") == ["m-02"]
     page = (await client.get("/api/v1/runs", params={"page": True, "method": "DIA"})).json()
-    assert (page["total"], page["instruments"], page["methods"]) == (1, ["Q Exactive HF", "timsTOF Pro"], ["DDA", "DIA"])
+    assert (page["total"], page["instruments"], page["methods"], page["datasets"]) == (1, ["Q Exactive HF", "timsTOF Pro"], ["DDA", "DIA"], ["JPST001069"])
+
+
+@pytest.mark.parametrize("values", [
+    {"colour": "red"}, {"comment[data file]": "other.raw"}, {"comment[sdrf version]": "v1"}, {"date": "yesterday"}, {"organism": "x" * 1001},
+])
+async def test_wrong_values_change_nothing(client: AsyncClient, hierarchy: dict[str, str], values: dict[str, str]) -> None:
+    response = await client.patch("/api/v1/runs/values", json={"run_ids": [hierarchy["run_id"]], "values": {"tissue": "liver", **values}})
+    assert response.status_code == 422, response.text
+    assert (await client.get(f"/api/v1/runs/{hierarchy['run_id']}")).json()["about"] == {}
+
+
+async def test_values_need_known_runs_and_a_valid_dataset(client: AsyncClient, hierarchy: dict[str, str]) -> None:
+    for payload_, code in (({"run_ids": [hierarchy["run_id"], "nope"], "values": {}}, 404), ({"run_ids": [hierarchy["run_id"]], "dataset": "a/b"}, 422)):
+        assert (await client.patch("/api/v1/runs/values", json=payload_)).status_code == code

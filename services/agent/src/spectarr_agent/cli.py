@@ -31,7 +31,6 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--log-file", type=Path)
     parser.add_argument("--run-id")
     parser.add_argument("--experiment-id")
-    parser.add_argument("--sample-id")
     parser.add_argument("--instrument-id")
     parser.add_argument("--poll-seconds", type=float)
     parser.add_argument("--stability-seconds", type=float)
@@ -106,7 +105,6 @@ def main() -> int:
         "log_file": args.log_file,
         "run_id": args.run_id,
         "experiment_id": args.experiment_id,
-        "sample_id": args.sample_id,
         "instrument_id": args.instrument_id,
         "poll_interval_seconds": args.poll_seconds,
         "stability_seconds": args.stability_seconds,
