@@ -11,7 +11,7 @@ from . import pride
 from .library import LibraryMaterializer
 from .run_facts import RESERVED_VALUES
 from .sdrf import parse_sdrf
-from .sdrf_table import Changes, dataset_name, group_cells, store_rows
+from .sdrf_table import Changes, file_dataset, group_cells, store_rows
 
 MAX_SDRF_BYTES = 5 * 1024 * 1024
 
@@ -85,9 +85,9 @@ def apply(session, artifact, snapshot, storage):
     run = artifact.run
     if not artifact.metadata_json.get("sdrf_import"):
         cells = [group_cells(snapshot["columns"], row) for row in snapshot["rows"]]
-        dataset = artifact.metadata_json.get("accession") or dataset_name(cells[0], snapshot["filename"])
+        dataset = artifact.metadata_json.get("accession") or file_dataset(snapshot["filename"])
         # Keep existing sample annotations when the repository disagrees.
-        store_rows(session, run, cells, Changes(keep=True), dataset)
+        store_rows(session, run, cells, Changes(keep=True, runs={run.id}), dataset)
         run.metadata_json = {**run.metadata_json, "sdrf_import": {"filename": snapshot["filename"], "dataset": dataset}}
         artifact.metadata_json = {**artifact.metadata_json, "sdrf_import": {
             "filename": snapshot["filename"], "sha256": snapshot["sha256"], "url": snapshot["url"],

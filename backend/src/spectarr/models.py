@@ -229,6 +229,7 @@ class SdrfImport(TimestampMixin, Base):
     project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
     experiment_id: Mapped[str | None] = mapped_column(ForeignKey("experiments.id", ondelete="CASCADE"), index=True)
     filename: Mapped[str] = mapped_column(String(1024), nullable=False)
+    dataset: Mapped[str] = mapped_column(String(1024), nullable=False)
     columns: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
     rows: Mapped[list[list[str]]] = mapped_column(JSON, default=list, nullable=False)
 

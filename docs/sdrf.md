@@ -15,7 +15,7 @@ Instrument, acquisition date and method come from the original file when nobody 
 
 An SDRF file fills in the runs whose file names match `comment[data file]`. Folders, capital letters and `.gz` or `.zip` endings do not matter. If no name matches, the name without its ending is tried, then `assay name`. A row that fits several runs is not used. Import into one experiment when a project has files with the same name.
 
-- Several files can be imported, for example one per dataset. Importing never clears values or touches runs that the file does not name.
+- Several files can be imported, for example one per dataset. Importing never clears values, never touches runs that the file does not name, and keeps channels of a labeled run that it does not describe.
 - Rows without a file wait, and fill in the run when it arrives. They never replace values that the run already has.
 - The dataset of a sample is its accession in `comment[proteomexchange accession number]` or in the name of the SDRF file, or else the name of that file. Samples of two datasets with the same name stay two samples. A table that contains both shows `Sample 1 (PXD000001)`.
 
@@ -28,4 +28,4 @@ An SDRF file fills in the runs whose file names match `comment[data file]`. Fold
 | Download any runs | `POST /api/v1/runs/sdrf` with `run_ids` |
 | Save edited rows | `PUT /api/v1/projects/{id}/sdrf` with `columns` and `rows` of `run_id`, `sample_id` and `values` |
 
-Saving changes only the runs that are in the request. Downloads use the original file names, which are also the names that `spectarr get` and `spectarr link` use. `samples.sdrf.tsv` in the project folder of the library uses the file names in that folder.
+Saving changes only the runs that are in the request. Send `run_id` and `sample_id` back as they came. A row that names another existing sample links the run to it and does not change that sample. Downloads use the original file names, which are also the names that `spectarr get` and `spectarr link` use. `samples.sdrf.tsv` in the project folder of the library uses the file names in that folder.

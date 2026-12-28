@@ -1,13 +1,14 @@
 """Keep SDRF values only on runs and samples.
 
-The separate SDRF table of each project is folded into its runs and samples. A table that came from a file is
-also kept as an import, so its rows without a file can still fill in runs that arrive later.
+The separate SDRF table of each project is folded into its runs and samples. The table is also kept as an
+import, so its rows without a file can still fill in runs that arrive later.
 
 Revision ID: 0021
 Revises: 0020
 """
 
 import json
+import re
 from collections.abc import Sequence
 from datetime import datetime, timezone
 
@@ -20,6 +21,7 @@ branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
 OWN_COLUMNS = {"source name", "comment[label]", "comment[data file]", "comment[associated data file]"}
+ACCESSION = re.compile(r"(?:RPXD|PXD|JPST|MSV|IPX|PASS)\d{4,}", re.IGNORECASE)
 PADDING = {"", "not available", "not applicable"}
 
 
@@ -42,6 +44,7 @@ def upgrade() -> None:
         sa.Column("project_id", sa.String(36), sa.ForeignKey("projects.id", ondelete="CASCADE"), nullable=False),
         sa.Column("experiment_id", sa.String(36), sa.ForeignKey("experiments.id", ondelete="CASCADE")),
         sa.Column("filename", sa.String(1024), nullable=False),
+        sa.Column("dataset", sa.String(1024), nullable=False),
         sa.Column("columns", sa.JSON(), nullable=False),
         sa.Column("rows", sa.JSON(), nullable=False),
         sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
@@ -64,43 +67,67 @@ def upgrade() -> None:
 
     documents = connection.execute(sa.text("SELECT id, project_id, columns, source_filename FROM sdrf_documents")).all()
     for document_id, project_id, columns_text, filename in documents:
+        filename = filename or "samples.sdrf.tsv"
         columns = json.loads(columns_text)
-        rows = connection.execute(
-            sa.text('SELECT "values", run_id, sample_id FROM sdrf_rows WHERE document_id = :id ORDER BY position DESC'),
-            {"id": document_id},
-        ).all()
-        # From the last row to the first, so the first row of a run or sample decides.
-        for values_text, run_id, sample_id in rows:
-            cells = group(columns, json.loads(values_text))
-            about_sample = {key: value for key, value in cells.items() if key.startswith("characteristics[") and value != "not available"}
-            about_run = {
-                key: value for key, value in cells.items()
-                if key not in OWN_COLUMNS and not key.startswith(("characteristics[", "factor value["))
-                and (key != "assay name" or value != "not available")
-            }
-            factors = {key: value for key, value in cells.items() if key.startswith("factor value[")}
+        names = [column.casefold().strip() for column in columns]
+        accession = ACCESSION.search(filename)
+        table = [
+            (json.loads(values), run_id, sample_id)
+            for values, run_id, sample_id in connection.execute(
+                sa.text('SELECT "values", run_id, sample_id FROM sdrf_rows WHERE document_id = :id ORDER BY position'), {"id": document_id},
+            )
+        ]
+        by_run: dict[str, list[tuple[dict, str | None, str]]] = {}
+        described: set[str] = set()
+        for values, run_id, sample_id in table:
+            cells = group(columns, values)
+            if sample_id and sample_id not in described:
+                described.add(sample_id)
+                found = {key: value for key, value in cells.items() if key.startswith("characteristics[") and value != "not available"}
+                dataset = cells.get("comment[proteomexchange accession number]") or (accession.group().upper() if accession else None)
+                if isinstance(dataset, str) and dataset not in PADDING and "source name" in names:
+                    found.update({"sdrf_name": values[names.index("source name")], "sdrf_dataset": dataset})
+                update("samples", sample_id, lambda old: {**old, **found})
             if run_id:
-                update("runs", run_id, lambda old: {**old, "sdrf": {**old.get("sdrf", {}), **about_run}})
-            if sample_id:
-                update("samples", sample_id, lambda old: {**old, **about_sample})
-            if run_id and sample_id and factors:
-                position = columns.index("comment[label]") if "comment[label]" in columns else None
-                label = json.loads(values_text)[position] if position is not None else ""
+                label = values[names.index("comment[label]")] if "comment[label]" in names else ""
+                by_run.setdefault(run_id, []).append((cells, sample_id, label or "label free sample"))
+        for run_id, rows in by_run.items():
+            about = [
+                {
+                    key: value for key, value in cells.items()
+                    if key not in OWN_COLUMNS and not key.startswith("characteristics[") and (key != "assay name" or value != "not available")
+                }
+                for cells, _, _ in rows
+            ]
+            # A value that all samples of a run share belongs to the run. The others belong to one sample in the run.
+            shared = {
+                key: value for key, value in about[0].items()
+                if not key.startswith("factor value[") and all(item.get(key) == value for item in about)
+            }
+            update("runs", run_id, lambda old: {**old, "sdrf": {**{
+                key: value for key, value in old.get("sdrf", {}).items() if not any(key in item for item in about)
+            }, **shared}})
+            for item, (_, sample_id, label) in zip(about, rows):
+                own = {key: value for key, value in item.items() if key not in shared}
+                plain = {key: value for key, value in own.items() if "[" not in key}
                 links = connection.execute(
                     sa.text("SELECT id FROM run_samples WHERE run_id = :run AND sample_id = :sample AND label = :label"),
-                    {"run": run_id, "sample": sample_id, "label": label or "label free sample"},
+                    {"run": run_id, "sample": sample_id, "label": label},
                 ).scalars().all()
-                for link_id in links:
-                    update("run_samples", link_id, lambda old: {**old, **factors})
-        if any(run_id is None for _, run_id, _ in rows):
+                for link_id in links if own else []:
+                    update("run_samples", link_id, lambda old: {
+                        **old, **{key: value for key, value in own.items() if "[" in key}, **({"sdrf": plain} if plain else {}),
+                    })
+        if table:
             connection.execute(
                 sa.text(
-                    'INSERT INTO sdrf_imports (id, project_id, filename, "columns", "rows", created_at, updated_at) '
-                    "VALUES (:id, :project, :filename, :columns, :rows, :now, :now)"
+                    'INSERT INTO sdrf_imports (id, project_id, filename, dataset, "columns", "rows", created_at, updated_at) '
+                    "VALUES (:id, :project, :filename, :dataset, :columns, :rows, :now, :now)"
                 ),
                 {
-                    "id": document_id, "project": project_id, "filename": filename or "samples.sdrf.tsv", "columns": columns_text,
-                    "rows": json.dumps([json.loads(values) for values, _, _ in reversed(rows)]), "now": now,
+                    "id": document_id, "project": project_id, "filename": filename, "columns": columns_text, "now": now,
+                    "dataset": accession.group().upper() if accession else re.sub(r"(\.sdrf)?\.(tsv|txt)$", "", filename),
+                    "rows": json.dumps([values for values, _, _ in table]),
                 },
             )
     op.drop_table("sdrf_rows")

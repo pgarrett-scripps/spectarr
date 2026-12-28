@@ -17,6 +17,7 @@ const lines = (value: unknown): string => Array.isArray(value) ? value.join('\n'
 const text = (value: unknown): string => typeof value === 'string' ? value : ''
 const list = (value: string): string[] => value.split(/\r?\n/).map(item => item.trim()).filter(Boolean)
 const TEMPLATE_COLUMN = 'comment[sdrf template]'
+const isSampleColumn = (column: string) => column.trim().toLowerCase().startsWith('characteristics[')
 const isTemplate = (column: string) => column.trim().toLowerCase() === TEMPLATE_COLUMN
 const reason = (cause: unknown) => cause instanceof Error ? cause.message : 'Something went wrong'
 const plural = (count: number, word: string) => `${count.toLocaleString()} ${word}${count === 1 ? '' : 's'}`
@@ -270,7 +271,7 @@ function SampleTable({ project, canEdit, dirty, setDirty, onChanged }: {
   const editCell = (rowIndex: number, columnIndex: number, value: string) => {
     updateDraft(current => {
       // Rows of one sample share what describes the sample.
-      const sampleId = current.columns[columnIndex].trim().toLowerCase().startsWith('characteristics[') ? current.rows[rowIndex].sampleId : undefined
+      const sampleId = isSampleColumn(current.columns[columnIndex]) ? current.rows[rowIndex].sampleId : undefined
       return {
         ...current,
         rows: current.rows.map((row, index) => index === rowIndex || (sampleId && row.sampleId === sampleId) ? { ...row, values: row.values.map((cell, position) => position === columnIndex ? value : cell) } : row)
@@ -283,7 +284,11 @@ function SampleTable({ project, canEdit, dirty, setDirty, onChanged }: {
   }
   const fillColumn = (column: number, value: string, rows: number[]) => {
     const chosen = new Set(rows)
-    updateDraft(current => ({ ...current, rows: current.rows.map((row, index) => chosen.has(index) ? { ...row, values: row.values.map((cell, position) => position === column ? value : cell) } : row) }))
+    updateDraft(current => {
+      const shared = isSampleColumn(current.columns[column])
+      const samples = new Set(shared ? rows.flatMap(index => current.rows[index].sampleId ?? []) : [])
+      return { ...current, rows: current.rows.map((row, index) => chosen.has(index) || (row.sampleId && samples.has(row.sampleId)) ? { ...row, values: row.values.map((cell, position) => position === column ? value : cell) } : row) }
+    })
     setValidation(undefined)
   }
   const toggleTemplate = (name: string) => updateShape(current => {
@@ -331,7 +336,7 @@ function SampleTable({ project, canEdit, dirty, setDirty, onChanged }: {
       {loading && !document && <LoadingState label="Loading samples" />}
       {document && document.imports.length > 0 && <ul className="sdrf-imports" aria-label="Imported SDRF files">{document.imports.map(item => <li key={item.id}>
         <strong>{item.filename}</strong> <span>{item.matchedRows.toLocaleString()} of {plural(item.rowCount, 'row')} matched{item.matchedRows < item.rowCount ? `, ${(item.rowCount - item.matchedRows).toLocaleString()} waiting for files` : ''}</span>
-        {canEdit && item.matchedRows < item.rowCount && <button type="button" className="icon-button" disabled={locked} onClick={() => forgetImport(item.id)} aria-label={`Stop waiting for the files of ${item.filename}`} title="Stop waiting for these files"><X size={14} /></button>}
+        {canEdit && <button type="button" className="icon-button" disabled={locked} onClick={() => forgetImport(item.id)} aria-label={`Remove ${item.filename} from the list`} title="Remove from the list. Runs keep their values."><X size={14} /></button>}
       </li>)}</ul>}
       {document && document.rows.length === 0 && <p className="import-none">No runs yet</p>}
       {document && document.rows.length > 0 && <>

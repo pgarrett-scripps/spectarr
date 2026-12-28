@@ -134,6 +134,7 @@ from .sdrf import (
 )
 from .sdrf_table import (
     Table,
+    add_import,
     apply_waiting_rows,
     build_table,
     import_rows,
@@ -513,12 +514,8 @@ def import_project_sdrf(
     project, runs, _ = sdrf_scope(session, project_id, experiment_id)
     columns, rows = parse_sdrf(file.file.read(50 * 1024 * 1024 + 1))
     filename = Path(file.filename or table_filename(project)).name
-    for old in session.scalars(select(SdrfImport).where(
-        SdrfImport.project_id == project.id, SdrfImport.filename == filename, SdrfImport.experiment_id == experiment_id,
-    )):
-        session.delete(old)
-    session.add(SdrfImport(project_id=project.id, experiment_id=experiment_id, filename=filename, columns=columns, rows=rows))
-    matched = import_rows(session, runs, columns, rows, filename)
+    added = add_import(session, project.id, experiment_id, filename, columns, rows)
+    matched = import_rows(session, runs, columns, rows, filename, added.dataset)
     write_sdrf_manifests(session, storage, project, runs)
     return {**sdrf_response(session, project_id, experiment_id), "imported_rows": len(rows), "matched_rows": matched}
 
@@ -963,6 +960,9 @@ def assign_run(
     storage: StorageDep,
 ) -> dict:
     run = fetch_or_404(session, Run, run_id)
+    if "sample_id" in payload.model_fields_set and payload.sample_id is None and run.experiment_id == payload.experiment_id:
+        run.sample = None
+        run.sample_links.clear()
     return run_view(assign_runs(session, storage, request, [run], payload.experiment_id, payload.sample_id)[0], full=True)
 
 

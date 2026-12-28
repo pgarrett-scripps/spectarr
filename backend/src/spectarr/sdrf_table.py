@@ -76,7 +76,7 @@ RUN_NAMES = {
 MEASURED_COLUMNS = {INSTRUMENT_COLUMN, METHOD_COLUMN, DATE_COLUMN}
 # Spectarr writes these from the run itself.
 OWN_COLUMNS = {SOURCE_COLUMN, LABEL_COLUMN, FILE_COLUMN, OTHER_FILES_COLUMN}
-ACCESSION = re.compile(r"(?:PXD|JPST|MSV|IPX|PASS|RPXD)\d{4,}", re.IGNORECASE)
+ACCESSION = re.compile(r"(?:RPXD|PXD|JPST|MSV|IPX|PASS)\d{4,}", re.IGNORECASE)
 
 Cells = dict[str, list[str]]
 
@@ -173,7 +173,7 @@ def stored(values: list[str]) -> str | list[str]:
 
 
 def is_blank(values: list[str]) -> bool:
-    return not values or values == [MISSING]
+    return all(value in ("", MISSING) for value in values)
 
 
 def sdrf_keys(values: dict[str, Any]) -> Cells:
@@ -207,9 +207,26 @@ def file_cells(run: Run, library: bool) -> Cells:
     return {FILE_COLUMN: files[:1] or [MISSING], **({OTHER_FILES_COLUMN: files[1:]} if files[1:] else {})}
 
 
+def link_given(link: RunSample | None) -> Cells:
+    if link is None:
+        return {}
+    named_columns = {column: as_list(value) for column, value in link.metadata_json.get("sdrf", {}).items()}
+    return {**sdrf_keys(link.metadata_json), **named_columns}
+
+
+def link_metadata(before: dict[str, Any], values: Cells) -> dict[str, Any]:
+    """Store SDRF values in a link. Columns without brackets, such as assay name, have their own place."""
+    rest = {key: value for key, value in before.items() if "[" not in key and key != "sdrf"}
+    plain = {column: stored(value) for column, value in values.items() if "[" not in column}
+    return {
+        **rest, **{column: stored(value) for column, value in values.items() if "[" in column}, **({"sdrf": plain} if plain else {}),
+    }
+
+
 def row_cells(run: Run, link: RunSample | None) -> Cells:
     sample = link.sample if link else run.sample
-    cells = {**sample_given(sample), **run_given(run), **(sdrf_keys(link.metadata_json) if link else {})}
+    cells = {**sample_given(sample), **run_given(run), **link_given(link)}
+    assay = cells.get(ASSAY_COLUMN)
     for column, value in sdrf_values(run).items():
         if is_blank(cells.get(column, [])):
             cells[column] = [value]
@@ -218,8 +235,7 @@ def row_cells(run: Run, link: RunSample | None) -> Cells:
     cells.update(file_cells(run, library=False))
     cells[SOURCE_COLUMN] = [source_name(sample) if sample else run.name]
     cells[LABEL_COLUMN] = [link.label if link else LABEL_FREE]
-    if ASSAY_COLUMN not in run_given(run):
-        cells[ASSAY_COLUMN] = [run.name]
+    cells[ASSAY_COLUMN] = assay or [run.name]
     return cells
 
 
@@ -336,21 +352,21 @@ def group_cells(columns: list[str], values: list[str]) -> Cells:
     }
 
 
-def match_rows(runs: list[Run], rows: list[Cells]) -> list[Run | None]:
-    """Find the run of each row by its file name. A row stays open when no run or several runs fit."""
+def match_rows(runs: list[Run], rows: list[Cells], *, files_only: bool = False) -> list[Run | None]:
+    """Find the run of each row by its file name, or else its assay name. A row stays open when no run or several runs fit."""
     exact: defaultdict[str, dict[str, Run]] = defaultdict(dict)
     stems: defaultdict[str, dict[str, Run]] = defaultdict(dict)
-    named: defaultdict[str, dict[str, Run]] = defaultdict(dict)
+    by_assay: defaultdict[str, dict[str, Run]] = defaultdict(dict)
     for run in runs:
         for name in run_filenames(run):
             exact[name][run.id] = run
             stems[file_stem(name)][run.id] = run
-        for name in {run.name, *run_given(run).get(ASSAY_COLUMN, [])}:
-            named[name][run.id] = run
+        for name in set() if files_only else {run.name, *run_given(run).get(ASSAY_COLUMN, [])}:
+            by_assay[name][run.id] = run
     found: list[Run | None] = []
     for cells in rows:
         name = plain_filename("".join(cells.get(FILE_COLUMN, [])[:1]))
-        by_name = named.get("".join(cells.get(ASSAY_COLUMN, [])[:1]), {})
+        by_name = by_assay.get("".join(cells.get(ASSAY_COLUMN, [])[:1]), {})
         known = name not in ("", *RESERVED_VALUES)
         by_file = (exact.get(name) or stems.get(file_stem(name)) or {}) if known else {}
         choices = by_file
@@ -360,15 +376,45 @@ def match_rows(runs: list[Run], rows: list[Cells]) -> list[Run | None]:
     return found
 
 
-def dataset_name(cells: Cells, filename: str | None) -> str:
-    """Name the dataset of a row by its accession, or by the SDRF file when there is none."""
-    given = cells.get(ACCESSION_COLUMN, [])
-    if not is_blank(given):
-        return given[0]
-    found = ACCESSION.search(filename or "")
-    if found:
-        return found.group().upper()
-    return re.sub(r"(\.sdrf)?\.(tsv|txt)$", "", filename or "", flags=re.IGNORECASE)
+def row_dataset(cells: Cells) -> str:
+    return named(cells, ACCESSION_COLUMN)
+
+
+def file_dataset(filename: str) -> str:
+    """Name the dataset of an SDRF file by the accession in its name, or by the name itself."""
+    found = ACCESSION.search(filename)
+    return found.group().upper() if found else re.sub(r"(\.sdrf)?\.(tsv|txt)$", "", filename, flags=re.IGNORECASE)
+
+
+def described_files(columns: list[str], rows: list[list[str]]) -> set[str]:
+    return {plain_filename(named(group_cells(columns, row), FILE_COLUMN)) for row in rows} - {""}
+
+
+def add_import(
+    session: Session, project_id: str, experiment_id: str | None, filename: str, columns: list[str], rows: list[list[str]]
+) -> SdrfImport:
+    """Keep an SDRF file. It replaces an older version of itself, but not another file with the same name."""
+    earlier = list(session.scalars(select(SdrfImport).where(SdrfImport.project_id == project_id)))
+    files = described_files(columns, rows)
+    dataset = file_dataset(filename)
+    same = [
+        item for item in earlier
+        if item.filename == filename and item.experiment_id == experiment_id and files & described_files(item.columns, item.rows)
+    ]
+    if same:
+        dataset = same[0].dataset
+    elif not ACCESSION.search(filename):
+        taken = {item.dataset for item in earlier}
+        name, number = dataset, 2
+        while dataset in taken:
+            dataset, number = f"{name} {number}", number + 1
+    for item in same:
+        session.delete(item)
+    added = SdrfImport(
+        project_id=project_id, experiment_id=experiment_id, filename=filename, dataset=dataset, columns=columns, rows=rows,
+    )
+    session.add(added)
+    return added
 
 
 # Writing
@@ -380,10 +426,12 @@ class Changes:
 
     replace: an edited table, where an emptied cell or a removed column clears the value.
     keep: existing values win. Without either, the new values win and empty cells change nothing.
+    runs: the runs that this change describes. A sample that other runs use as well is not changed by an import.
     """
 
     replace: bool = False
     keep: bool = False
+    runs: set[str] = field(default_factory=set)
     before: dict[str, Cells] = field(default_factory=dict)
 
     def merge(self, given: Cells, shown: Cells, new: Cells) -> Cells:
@@ -394,69 +442,213 @@ class Changes:
                 values = []
             if values == shown.get(column) or (self.keep and not is_blank(given.get(column, []))):
                 continue
-            if self.replace:
+            if values and is_blank(values) and column not in shown:
+                # An empty new column. Another row can have given it a value already.
+                merged.setdefault(column, values)
+            elif self.replace:
                 merged.pop(column, None)
                 if values:
                     merged[column] = values
-            elif values and not (is_blank(values) and column in shown):
+            elif not is_blank(values):
                 merged[column] = values
         if self.replace:
             merged = {column: values for column, values in merged.items() if column in new}
         return merged
 
-
-def save_sample(sample: Sample, new: Cells, changes: Changes) -> None:
-    given = sample_given(sample)
-    # Several rows can show one sample. Each is compared with the values from before the change.
-    shown = changes.before.setdefault(sample.id, {
-        **{column: [DEFAULTS.get(column, MISSING)] for column in REQUIRED_COLUMNS if column.startswith("characteristics[")}, **given,
-    })
-    comments = {column: values for column, values in given.items() if column.startswith("comment[")}
-    merged = changes.merge({key: value for key, value in given.items() if key not in comments}, shown, new)
-    if {**merged, **comments} == given:
-        return
-    names = {name for column in SAMPLE_NAMES if column not in comments for name in SAMPLE_NAMES[column]}
-    rest = {
-        key: value for key, value in sample.metadata_json.items()
-        if key not in names and not key.casefold().strip().startswith("characteristics[")
-    }
-    sample.metadata_json = {**rest, **{column: stored(values) for column, values in merged.items()}}
-
-
-def find_sample(session: Session, run: Run, name: str, dataset: str) -> Sample:
-    linked = [link.sample for link in run.sample_links]
-    near = [sample for sample in run.experiment.samples if sample_dataset(sample) in ("", dataset) or not dataset]
-    near.sort(key=lambda sample: sample_dataset(sample) != dataset)
-    sample = next((item for item in [*linked, *near] if name in sample_names(item)), None)
-    if sample is None:
-        taken = {item.name for item in run.experiment.samples}
-        unique = name if name not in taken else f"{name} ({dataset or 'other'})"
-        number = 2
-        while unique in taken:
-            unique, number = f"{name} ({dataset or 'other'}, {number})", number + 1
-        sample = Sample(experiment=run.experiment, name=unique[:255], metadata_json={})
-        session.add(sample)
-        session.flush()
-    if dataset and not sample_dataset(sample):
-        sample.metadata_json = {**sample.metadata_json, "sdrf_name": name, "sdrf_dataset": dataset}
-    return sample
-
-
-def is_link_column(column: str) -> bool:
-    return column.startswith("factor value[") or column == POOLED_COLUMN
+    def covers(self, sample: Sample) -> bool:
+        return all(link.run_id in self.runs for link in sample.run_links)
 
 
 def is_sample_column(column: str) -> bool:
     return column.startswith("characteristics[") and column != POOLED_COLUMN
 
 
-def store_rows(session: Session, run: Run, rows: list[Cells], changes: Changes, dataset: str = "") -> None:
+def merge_sample(sample: Sample, new: Cells, changes: Changes) -> Cells:
+    given = {column: values for column, values in sample_given(sample).items() if is_sample_column(column)}
+    # Several rows can show one sample. Each is compared with the values from before the change.
+    shown = changes.before.setdefault(sample.id, {
+        **{column: [DEFAULTS.get(column, MISSING)] for column in REQUIRED_COLUMNS if is_sample_column(column)}, **given,
+    })
+    return changes.merge(given, shown, new)
+
+
+def save_sample(sample: Sample, new: Cells, changes: Changes) -> None:
+    given = {column: values for column, values in sample_given(sample).items() if is_sample_column(column)}
+    merged = merge_sample(sample, new, changes)
+    if merged == given:
+        return
+    names = {name for column in SAMPLE_NAMES if is_sample_column(column) for name in SAMPLE_NAMES[column]}
+    rest = {
+        key: value for key, value in sample.metadata_json.items()
+        if key not in names and not is_sample_column(key.casefold().strip())
+    }
+    sample.metadata_json = {**rest, **{column: stored(values) for column, values in merged.items()}}
+
+
+def create_sample(session: Session, experiment: Experiment, name: str, dataset: str) -> Sample:
+    taken = {item.name for item in experiment.samples}
+    unique, number = name, 2
+    if name in taken:
+        unique = f"{name} ({dataset or 'other'})"
+    while unique in taken:
+        unique, number = f"{name} ({dataset or 'other'}, {number})", number + 1
+    metadata = {"sdrf_name": name, "sdrf_dataset": dataset} if dataset else {"sdrf_name": name} if unique != name else {}
+    sample = Sample(experiment=experiment, name=unique[:255], metadata_json=metadata)
+    session.add(sample)
+    session.flush()
+    return sample
+
+
+def edited_sample(session: Session, run: Run, name: str, sample_id: str | None) -> tuple[Sample, bool]:
+    """Find the sample that an edited row names, and tell whether the row describes it."""
+    linked = [link.sample for link in run.sample_links]
+    known = sorted([*linked, *run.experiment.samples], key=lambda item: item.id != sample_id)
+    sample = next((item for item in known if name in sample_names(item)), None)
+    if sample is None:
+        return create_sample(session, run.experiment, name, ""), True
+    # A row that now points to another sample still shows the values of its old one.
+    return sample, sample.id == sample_id or (sample_id is None and sample in linked)
+
+
+def imported_sample(session: Session, run: Run, name: str, dataset: str, about: Cells, changes: Changes) -> Sample:
+    """Find the sample that an imported row means, or make one. Samples of other runs and datasets are left alone."""
+    linked = [link.sample for link in run.sample_links]
+    near = [item for item in run.experiment.samples if sample_dataset(item) in ("", dataset)]
+    near.sort(key=lambda item: sample_dataset(item) != dataset)
+    for sample in [*linked, *near]:
+        if name not in sample_names(sample):
+            continue
+        same = bool(dataset) and sample_dataset(sample) == dataset
+        if same or changes.covers(sample) or merge_sample(sample, about, changes) == sample_given_values(sample):
+            if dataset and not sample_dataset(sample) and changes.covers(sample):
+                sample.metadata_json = {**sample.metadata_json, "sdrf_name": name, "sdrf_dataset": dataset}
+            return sample
+    return create_sample(session, run.experiment, name, dataset)
+
+
+def sample_given_values(sample: Sample) -> Cells:
+    return {column: values for column, values in sample_given(sample).items() if is_sample_column(column)}
+
+
+def is_link_column(column: str) -> bool:
+    return column.startswith("factor value[") or column == POOLED_COLUMN
+
+
+def is_placeholder(run: Run) -> bool:
+    """Tell a sample that an upload made only to have one: named like the run and without any value."""
+    if len(run.sample_links) != 1:
+        return False
+    link = run.sample_links[0]
+    sample = link.sample
+    return (
+        link.label == LABEL_FREE and not link.metadata_json and sample.name == run.name and not sample.metadata_json
+        and not sample.description and all(item.run_id == run.id for item in sample.run_links)
+    )
+
+
+def named(cells: Cells, column: str) -> str:
+    value = "".join(cells.get(column, [])[:1])
+    return "" if value.casefold() in RESERVED_VALUES else value
+
+
+def plan_links(
+    session: Session, run: Run, rows: list[Cells], own: list[Cells], shared: Cells, shown: list[Cells], changes: Changes,
+    dataset: str, sample_ids: list[str | None],
+) -> list[dict[str, Any]]:
+    """Work out the samples of a run after a change. An empty list leaves them as they are."""
+    current = list(run.sample_links)
+    replaceable = is_placeholder(run)
+    links: dict[tuple[str, str], dict[str, Any]] = {}
+    for cells, extra, sample_id in zip(rows, own, sample_ids, strict=True):
+        name, label = named(cells, SOURCE_COLUMN), named(cells, LABEL_COLUMN)
+        about = {column: values for column, values in cells.items() if is_sample_column(column)}
+        extra = {column: [value for value in values if value] for column, values in extra.items()}
+        if not name:
+            continue
+        if changes.replace and not current and name == run.name and all(
+            values == shown[0].get(column) or (is_blank(values) and column not in shown[0])
+            for column, values in {**about, **extra}.items()
+        ):
+            continue
+        fits = [link for link in current if name in sample_names(link.sample) and label in ("", link.label)]
+        fits.sort(key=lambda link: link.sample_id != sample_id)
+        old = fits[0] if fits else None
+        if old is None and not changes.replace:
+            # Without a label it is unknown which channel of the run is meant.
+            if not label and any(link.label != LABEL_FREE for link in current):
+                continue
+            if changes.keep and current and not replaceable:
+                continue
+        if changes.replace:
+            sample, describes = edited_sample(session, run, name, sample_id)
+            if describes:
+                save_sample(sample, about, changes if sample_id or not current else Changes(before=changes.before))
+        elif changes.keep and old:
+            sample = old.sample
+            if changes.covers(sample) or (dataset and sample_dataset(sample) == dataset):
+                save_sample(sample, about, changes)
+        else:
+            sample = imported_sample(session, run, name, dataset, about, changes)
+            save_sample(sample, about, changes)
+        if old is None or old.sample_id != sample.id:
+            same = [link for link in current if link.sample_id == sample.id]
+            old = same[0] if len(same) == 1 else None
+        label = label or (old.label if old else LABEL_FREE)
+        values = {} if changes.replace or old is None else link_given(old)
+        for column, value in extra.items():
+            kept = values.get(column, [])
+            if value and not (is_blank(value) and kept) and not (changes.keep and not is_blank(kept)):
+                values[column] = value
+        for column, value in shared.items():
+            if changes.replace or not is_blank(value):
+                values.pop(column, None)
+        links.setdefault((sample.id, label), {
+            "sample": sample, "label": label, "role": old.role if old else "analyte",
+            "metadata_json": link_metadata(old.metadata_json if old else {}, values),
+        })
+    if not links:
+        return []
+    planned = list(links.values())
+    if not changes.replace:
+        labels = {item["label"] for item in planned}
+        samples = {item["sample"].id for item in planned}
+        # Channels that the file does not describe stay. A run is either label free or labeled.
+        planned.extend(
+            {"sample": link.sample, "label": link.label, "role": link.role, "metadata_json": link.metadata_json}
+            for link in current
+            if link.label not in labels and link.sample_id not in samples and LABEL_FREE not in {link.label, *labels}
+        )
+    return [{**item, "position": position} for position, item in enumerate(planned)]
+
+
+def save_links(session: Session, run: Run, planned: list[dict[str, Any]]) -> None:
+    current = {(link.sample_id, link.label): link for link in run.sample_links}
+    if [(item["sample"].id, item["label"]) for item in planned] == list(current):
+        for link, item in zip(run.sample_links, planned, strict=True):
+            link.metadata_json = item["metadata_json"]
+        return
+    unused = run.sample_links[0].sample if is_placeholder(run) else None
+    run.sample_links.clear()
+    session.flush()
+    run.sample_links.extend(RunSample(**item) for item in planned)
+    run.sample = planned[0]["sample"]
+    session.flush()
+    if unused is not None and all(item["sample"] is not unused for item in planned):
+        session.expire(unused)
+        session.delete(unused)
+        session.flush()
+        session.expire(run.experiment, ["samples"])
+
+
+def store_rows(
+    session: Session, run: Run, rows: list[Cells], changes: Changes, dataset: str = "", sample_ids: list[str | None] | None = None
+) -> None:
     """Store the SDRF rows of one run in the run, its samples and their links."""
+    if run.sample and not run.sample_links:
+        run.sample_links.append(RunSample(sample=run.sample, label=LABEL_FREE, role="analyte", position=0, metadata_json={}))
+        session.flush()
     shown = [row_cells(run, link) for link in run_links(run)]
     given = run_given(run)
-    if run.sample and not run.sample_links:
-        run.sample_links.append(RunSample(run=run, sample=run.sample, position=0, metadata_json={}))
-        session.flush()
 
     # A value that every row shares belongs to the run. Other values belong to one sample in the run.
     shared: Cells = {}
@@ -465,58 +657,35 @@ def store_rows(session: Session, run: Run, rows: list[Cells], changes: Changes, 
         if column in OWN_COLUMNS or is_sample_column(column):
             continue
         values = [cells.get(column, []) for cells in rows]
-        if column == ASSAY_COLUMN and values[0] in ([run.name], [f"{run.name} {run.id[:8]}"]):
+        if column == ASSAY_COLUMN and all(value in ([run.name], [f"{run.name} {run.id[:8]}"]) for value in values):
+            # A name that Spectarr gave.
             values = [shown[0][ASSAY_COLUMN]] * len(rows)
         if not is_link_column(column) and all(value == values[0] for value in values):
             shared[column] = values[0]
-        else:
+        elif not (changes.keep and not is_blank(given.get(column, []))):
             for target, value in zip(own, values, strict=True):
                 target[column] = value
-    common = {column: values for column, values in shown[0].items() if all(cells.get(column) == values for cells in shown)}
-    merged = changes.merge({key: value for key, value in given.items() if key not in own[0]}, common, shared)
 
-    links: dict[tuple[str, str], dict[str, Any]] = {}
-    for cells, extra in zip(rows, own, strict=True):
-        name = "".join(cells.get(SOURCE_COLUMN, [])[:1])
-        about_sample = {column: values for column, values in cells.items() if is_sample_column(column)}
-        extra = {column: [value for value in values if value] for column, values in extra.items()}
-        if name.casefold() in ("", *RESERVED_VALUES):
-            continue
-        if not run.sample_links and name == run.name and changes.replace:
-            unchanged = all(values == shown[0].get(column) for column, values in {**about_sample, **extra}.items())
-            if unchanged:
-                continue
-        label = "".join(cells.get(LABEL_COLUMN, [])[:1])
-        label = label if label.casefold() not in ("", *RESERVED_VALUES) else LABEL_FREE
-        sample = find_sample(session, run, name, dataset)
-        save_sample(sample, about_sample, changes)
-        if (sample.id, label) in links:
-            continue
-        old = next((link for link in run.sample_links if link.sample_id == sample.id and link.label == label), None)
-        before = old.metadata_json if old else {}
-        kept = {key: value for key, value in before.items() if "[" not in key}
-        own_values = {} if changes.replace else sdrf_keys(before)
-        own_values.update({
-            column: value for column, value in extra.items()
-            if value and not (is_blank(value) and column in own_values) and not (changes.keep and column in own_values)
-        })
-        metadata = {**kept, **{column: stored(value) for column, value in own_values.items() if column not in shared}}
-        links[(sample.id, label)] = {
-            "sample": sample, "label": label, "role": old.role if old else "analyte", "metadata_json": metadata,
-            "position": len(links),
-        }
-    current = {(link.sample_id, link.label): link for link in run.sample_links}
-    if links and set(links) == set(current):
-        for key, link in links.items():
-            current[key].metadata_json = link["metadata_json"]
-            current[key].position = link["position"]
-    elif links and not (changes.keep and current):
-        run.sample_links.clear()
-        session.flush()
-        run.sample_links.extend(RunSample(**link) for link in links.values())
-        run.sample = next(iter(links.values()))["sample"]
+    planned = plan_links(session, run, rows, own, shared, shown, changes, dataset, sample_ids or [None] * len(rows))
+    if planned:
+        save_links(session, run, planned)
+        given = {column: values for column, values in given.items() if column not in own[0]}
+    differs = ["\0"]
+    common = {
+        column: shown[0].get(column, differs) if all(cells.get(column) == shown[0].get(column) for cells in shown) else differs
+        for column in dict.fromkeys(column for cells in shown for column in cells)
+    }
+    merged = changes.merge(given, common, shared)
+    if changes.replace:
+        for column in SAMPLE_NAMES:
+            # An emptied cell also hides the value that the sample has for it.
+            if column in shared and column not in merged and shared[column] != common.get(column) and not is_sample_column(column):
+                merged[column] = [MISSING]
+    if DATE_COLUMN in given and DATE_COLUMN not in merged:
+        run.acquired_at = None
+    names = {name for names in RUN_NAMES.values() for name in names}
     run.metadata_json = {
-        **{key: value for key, value in run.metadata_json.items() if key not in {name for names in RUN_NAMES.values() for name in names}},
+        **{key: value for key, value in run.metadata_json.items() if key not in names},
         "sdrf": {column: stored(values) for column, values in merged.items()},
     }
     refresh_run_facts(run)
@@ -524,19 +693,20 @@ def store_rows(session: Session, run: Run, rows: list[Cells], changes: Changes, 
 
 
 def import_rows(
-    session: Session, runs: list[Run], columns: list[str], rows: list[list[str]], filename: str | None, *, keep: bool = False
+    session: Session, runs: list[Run], columns: list[str], rows: list[list[str]], filename: str, dataset: str | None = None,
+    *, keep: bool = False, files_only: bool = False,
 ) -> int:
     """Fill in the runs that an SDRF file describes and count its rows that found a run."""
     cells = [group_cells(columns, row) for row in rows]
     by_run: dict[str, tuple[Run, list[Cells]]] = {}
-    for row, run in zip(cells, match_rows(runs, cells), strict=True):
+    for row, run in zip(cells, match_rows(runs, cells, files_only=files_only), strict=True):
         if run is not None:
             by_run.setdefault(run.id, (run, []))[1].append(row)
-    changes = Changes(keep=keep)
+    changes = Changes(keep=keep, runs=set(by_run))
     for run, items in by_run.values():
-        dataset = dataset_name(items[0], filename)
-        store_rows(session, run, items, changes, dataset)
-        run.metadata_json = {**run.metadata_json, "sdrf_import": {"filename": filename, "dataset": dataset}}
+        name = row_dataset(items[0]) or dataset or file_dataset(filename)
+        store_rows(session, run, items, changes, name)
+        run.metadata_json = {**run.metadata_json, "sdrf_import": {"filename": filename, "dataset": name}}
     return sum(len(items) for _, items in by_run.values())
 
 
@@ -545,13 +715,18 @@ def save_table(session: Session, runs: list[Run], columns: list[str], rows: list
     cells = [group_cells(columns, values) for _, _, values in rows]
     known = {run.id: run for run in runs}
     matched = match_rows(runs, cells)
-    by_run: dict[str, list[Cells]] = {}
+    by_run: dict[str, list[tuple[Cells, str | None]]] = {}
+    seen: set[tuple[str, str, str]] = set()
     new_names: defaultdict[str, list[str]] = defaultdict(list)
     for position, ((run_id, sample_id, _), found) in enumerate(zip(rows, matched, strict=True)):
         run = known.get(run_id) if run_id else found
         if run is None:
             raise ValueError(f"Row {position + 1} does not belong to a run")
-        by_run.setdefault(run.id, []).append(cells[position])
+        by_run.setdefault(run.id, []).append((cells[position], sample_id))
+        key = (run.id, named(cells[position], SOURCE_COLUMN), named(cells[position], LABEL_COLUMN))
+        if key in seen:
+            raise ValueError(f"Row {position + 1} repeats a sample and label of the same run")
+        seen.add(key)
         if sample_id:
             new_names[sample_id].append("".join(cells[position].get(SOURCE_COLUMN, [])[:1]))
     samples = {link.sample_id: link.sample for run in runs for link in run.sample_links}
@@ -569,10 +744,10 @@ def save_table(session: Session, runs: list[Run], columns: list[str], rows: list
     changes = Changes(replace=True)
     for position, row in enumerate(cells):
         run = known.get(rows[position][0] or "") or matched[position]
-        if run and len(by_run[run.id]) > 1 and "".join(row.get(SOURCE_COLUMN, [])[:1]).casefold() in ("", *RESERVED_VALUES):
+        if run and len(by_run[run.id]) > 1 and not named(row, SOURCE_COLUMN):
             raise ValueError(f"Row {position + 1} needs a sample name")
     for run_id, items in by_run.items():
-        store_rows(session, known[run_id], items, changes)
+        store_rows(session, known[run_id], [row for row, _ in items], changes, sample_ids=[sample_id for _, sample_id in items])
 
 
 def apply_waiting_rows(session: Session, run: Run) -> None:
@@ -598,7 +773,7 @@ def apply_waiting_rows(session: Session, run: Run) -> None:
         # Two runs with the same file name cannot be told apart in a whole project.
         if others and item.experiment_id is None:
             continue
-        if import_rows(session, [run], item.columns, item.rows, item.filename, keep=True):
+        if import_rows(session, [run], item.columns, item.rows, item.filename, item.dataset, keep=True, files_only=True):
             return
 
 
@@ -607,10 +782,14 @@ def move_samples(session: Session, run: Run, links: list[RunSample]) -> None:
     copies: list[dict[str, Any]] = []
     for link in links:
         old = link.sample
-        if old.experiment_id == run.experiment.id:
-            sample = old
-        else:
-            sample = find_sample(session, run, source_name(old), sample_dataset(old))
+        sample = next((item for item in run.experiment.samples if item is old or (
+            source_name(item) == source_name(old) and (
+                item.metadata_json == old.metadata_json or (sample_dataset(old) and sample_dataset(item) == sample_dataset(old))
+            )
+        )), None)
+        if sample is None:
+            sample = create_sample(session, run.experiment, source_name(old), sample_dataset(old))
+            sample.description = old.description
             sample.metadata_json = {**old.metadata_json, **sample.metadata_json}
         copies.append({
             "sample": sample, "label": link.label, "role": link.role, "position": link.position, "metadata_json": link.metadata_json,
