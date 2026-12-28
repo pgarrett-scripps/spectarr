@@ -50,8 +50,9 @@ def json_call(method: str, path: str, payload: object | None = None, token: str 
 
 
 def spectarr(token: str, *arguments: str) -> str:
-    """Run the spectarr command from this repository."""
-    source = Path(__file__).resolve().parents[1] / "services/agent/src"
+    """Run the spectarr command from this repository, or from the wheel in a release archive."""
+    root = Path(__file__).resolve().parents[1]
+    source = next(root.glob("spectarr_acquisition_agent-*.whl"), root / "services/agent/src")
     result = subprocess.run(
         [sys.executable, "-c", "import sys; from spectarr_agent.transfer import main; sys.exit(main())", *arguments],
         env={**os.environ, "PYTHONPATH": str(source), "SPECTARR_URL": BASE_URL.removesuffix("/api/v1"), "SPECTARR_API_KEY": token},
