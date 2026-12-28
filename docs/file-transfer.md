@@ -33,13 +33,14 @@ spectarr find --project Plasma --after 2026-01-01 --json
 
 ## Use library files without copying them
 
-`spectarr link` fills a folder with links to a project's original files, under their original names. Scripts that read the folder keep working, and no data is copied. It works on Linux and macOS and needs no login.
+`spectarr link` fills a folder with links to a project's original files, under their original names. Scripts that read the folder keep working, and no data is copied. It works on Linux and macOS.
 
 ```bash
-spectarr link Plasma ./raw --experiment Pilot --library /mnt/spectarr
+spectarr link Plasma ./raw --experiment Pilot
 ```
 
-- `--library` is the mounted library folder, the one with `spectarr-library.json` in it. It is remembered, so later commands can leave it out. `SPECTARR_LIBRARY` sets it for a job script.
+- The first time, the command connects the library as a read-only folder in `~/.local/share/spectarr/library`. It uses the same login and SSH key as `push` and `get`, and needs no administrator rights. The computer needs `sshfs` (Ubuntu: `sudo apt install sshfs`).
+- On Linux with systemd, the library connects again at every login and after a lost connection. Elsewhere, run the command again after a restart. To disconnect it for good, run `systemctl --user disable --now spectarr-library`.
 - Run the command again to add new runs, and to repair links after a library file was renamed or the mount moved. The file `.spectarr-links.json` in the folder records which run each link belongs to. Keep it there.
 - Other files in the folder stay as they are. A real file, a real folder or a link of your own with the same name is kept and reported.
 - When two runs would get the same name, nothing is changed. Choose one experiment.
@@ -47,7 +48,9 @@ spectarr link Plasma ./raw --experiment Pilot --library /mnt/spectarr
 
 `--replace-verified` frees space. It **deletes** a real file or folder that is in the way and puts the link there. Before that, it reads both copies in full and compares the file list, the sizes and the SHA-256 of every file. A copy that differs in any way is kept. Reading takes as long as fetching the files would. Try it with `--dry-run` first, which makes the same comparison. After the replacement, the library holds the only copy unless you have a backup.
 
-### Mount the library read-only
+### Use a network drive instead
+
+You can also mount the library yourself and name the folder with `--library /mnt/spectarr`. It is the folder with `spectarr-library.json` in it. It is remembered, so later commands can leave it out. `SPECTARR_LIBRARY` sets it for a job script.
 
 Mount `library` from the storage folder, or a folder above it, with the `ro` option. Without it, a program that writes to a link changes the original in Spectarr. For a Windows (SMB) share, add this line to `/etc/fstab`:
 
@@ -63,7 +66,7 @@ storage.example:/mnt/lab-data/spectarr/library /mnt/spectarr nfs ro,_netdev,nofa
 
 Then run `sudo mkdir -p /mnt/spectarr && sudo systemctl daemon-reload && sudo mount /mnt/spectarr`. The credentials file holds `username=` and `password=` lines and should be readable by root only.
 
-The links lead nowhere while the share is not mounted. Programs that write into a vendor folder, for example to cache results inside a `.d` folder, fail on a read-only mount. Give those programs a copy from `spectarr get`.
+The links lead nowhere while the library is not connected. Programs that write into a vendor folder, for example to cache results inside a `.d` folder, fail on a read-only mount. Give those programs a copy from `spectarr get`.
 
 ## Install the command
 
@@ -82,7 +85,7 @@ Pushed files land in the `incoming` folder inside `SPECTARR_STORAGE_DIR`. Specta
 
 1. Install `rsync`, which includes `rrsync`, on the machine that holds the storage folder. Copy `scripts/spectarr-rsync-gate` to `/usr/local/bin` there and make it executable.
 2. Create a separate SSH key on each client computer.
-3. Add each public key to `authorized_keys` of the account that owns the storage folder. The key can then only add files to `incoming` and read the library:
+3. Add each public key to `authorized_keys` of the account that owns the storage folder. The key can then only add files to `incoming` and read the library. For `spectarr link`, the machine must allow unprivileged user namespaces, which most Linux systems do:
 
    ```text
    restrict,command="/usr/local/bin/spectarr-rsync-gate /mnt/lab-data/spectarr" ssh-ed25519 AAAA... laptop

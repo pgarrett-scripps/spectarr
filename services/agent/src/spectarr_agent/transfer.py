@@ -473,11 +473,11 @@ def build_parser() -> argparse.ArgumentParser:
         item.add_argument("--after", metavar="YYYY-MM-DD", help="Acquired on this day or later")
         item.add_argument("--before", metavar="YYYY-MM-DD", help="Acquired on this day or earlier")
 
-    links = commands.add_parser("link", help="Link a project's original files from a mounted library into a folder")
+    links = commands.add_parser("link", help="Link a project's original files into a folder without copying them")
     links.add_argument("project", help="Project name or ID")
     links.add_argument("directory", metavar="DIR", type=Path, help="Folder to fill with links")
     links.add_argument("--experiment", help="Experiment name or ID. Without it, all runs of the project are linked")
-    links.add_argument("--library", type=Path, help="Mounted library folder. It is remembered for the next time")
+    links.add_argument("--library", type=Path, help="Library folder that you mounted yourself. It is remembered. Without it, the library is connected over SSH")
     links.add_argument("--dry-run", action="store_true", help="Show what would happen and change nothing")
     links.add_argument(
         "--replace-verified", action="store_true",

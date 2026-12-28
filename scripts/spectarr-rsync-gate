@@ -1,14 +1,12 @@
 #!/bin/sh
-# SSH forced command for spectarr push and spectarr get.
-# Allows rsync to write new files into incoming and read the library, and nothing else.
+# SSH forced command for spectarr push, get and link.
+# Allows rsync to write new files into incoming and to read the library, and SFTP to read the library. Nothing else.
 #
 # authorized_keys on the storage machine:
 #   restrict,command="/usr/local/bin/spectarr-rsync-gate /path/to/spectarr/storage" ssh-ed25519 AAAA...
 set -eu
-
 storage=${1:?storage folder is required}
 command=${SSH_ORIGINAL_COMMAND:-}
-
 case $command in
   *" --inplace"* | *" --append"* | *" --write-devices"*)
     # An imported file shares its data with the library, so it must never be written in place.
@@ -21,8 +19,29 @@ case $command in
   "rsync --server "*)
     exec rrsync -wo -no-del -no-lock "$storage/incoming"
     ;;
+  *sftp-server | internal-sftp)
+    # SFTP can name any path, so it runs where only the library and the system programs exist.
+    for server in /usr/lib/openssh/sftp-server /usr/libexec/openssh/sftp-server /usr/lib/ssh/sftp-server; do
+      [ -x "$server" ] && break
+    done
+    export library="$storage/library" server
+    exec unshare --user --map-root-user --mount sh -euc '
+      cd "$library"
+      mount -t tmpfs -o mode=755 tmpfs /mnt
+      mkdir /mnt/usr /mnt/etc /mnt/dev /mnt/library
+      for name in bin lib lib64; do
+        if [ -L "/$name" ]; then cp -P "/$name" "/mnt/$name"; fi
+      done
+      cp /etc/passwd /mnt/etc/passwd
+      touch /mnt/dev/null
+      mount --bind /dev/null /mnt/dev/null
+      mount --rbind /usr /mnt/usr
+      mount --bind . /mnt/library
+      exec chroot /mnt "$server" -R -d /library
+    '
+    ;;
   *)
-    echo "This key only allows spectarr push and spectarr get" >&2
+    echo "This key only allows spectarr push, get and link" >&2
     exit 1
     ;;
 esac
