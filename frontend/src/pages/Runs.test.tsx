@@ -50,7 +50,9 @@ function mockRunPages(runs: Run[]) {
     return {
       items: items.slice(offset, offset + limit), total: items.length,
       nextOffset: offset + limit < items.length ? offset + limit : null,
-      experimentCounts: Object.fromEntries(runs.map(run => [run.experimentId, runs.filter(item => item.experimentId === run.experimentId).length]))
+      experimentCounts: Object.fromEntries(runs.map(run => [run.experimentId, runs.filter(item => item.experimentId === run.experimentId).length])),
+      instruments: [...new Set(runs.map(run => run.instrument))],
+      methods: [...new Set(runs.flatMap(run => run.acquisitionMethod ?? []))]
     }
   })
 }
@@ -59,6 +61,21 @@ afterEach(() => {
   cleanup()
   auth.user.role = 'viewer'
   vi.clearAllMocks()
+})
+
+describe('instrument and method filters', () => {
+  it('offers only filters with a choice and sends the picked value', async () => {
+    mockRunPages([
+      { ...baseRun, acquisitionMethod: 'DDA' },
+      { ...baseRun, id: 'run-2', name: 'Beta run', acquisitionMethod: 'DIA' }
+    ])
+    render(<MemoryRouter initialEntries={['/runs']}><Routes><Route path="/runs" element={<Runs />} /></Routes></MemoryRouter>)
+
+    fireEvent.change(await screen.findByRole('combobox', { name: 'Method' }), { target: { value: 'DIA' } })
+
+    await waitFor(() => expect(api.runPage).toHaveBeenLastCalledWith(expect.objectContaining({ method: 'DIA' })))
+    expect(screen.queryByRole('combobox', { name: 'Instrument' })).toBeNull()
+  })
 })
 
 describe('project run list', () => {

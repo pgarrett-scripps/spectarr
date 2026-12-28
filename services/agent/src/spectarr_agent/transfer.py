@@ -312,6 +312,43 @@ def get(client: Client, arguments: argparse.Namespace) -> int:
     return 1 if failed else 0
 
 
+def find(client: Client, arguments: argparse.Namespace) -> int:
+    query = {
+        "query": " ".join(arguments.words),
+        "instrument": arguments.instrument,
+        "method": arguments.method,
+        "acquired_after": arguments.after,
+        "acquired_before": arguments.before,
+    }
+    if arguments.project:
+        projects = client.all("projects")
+        project = choose("project", projects, arguments.project)
+        if project is None:
+            names = ", ".join(sorted(item["name"] for item in projects)) or "none"
+            raise TransferError(f"No project is named {arguments.project!r}. Projects: {names}")
+        query["project_id"] = project["id"]
+    runs = client.all("runs", **{key: value for key, value in query.items() if value})
+    for run in runs:
+        files = [item for item in run["artifacts"] if item["role"] == "source"]
+        result = {
+            "run_id": run["id"],
+            "run": run["name"],
+            "project": run["projectName"],
+            "experiment": run["experimentName"],
+            "sample": run["sampleName"],
+            "instrument": run.get("instrument"),
+            "method": run.get("acquisitionMethod"),
+            "acquired_at": run.get("acquiredAt"),
+            "bytes": sum(item["byte_size"] for item in files),
+            "files": [item["original_filename"] for item in files],
+        }
+        date = (result["acquired_at"] or "no date")[:10]
+        text = "  ".join([run["id"], date, result["method"] or "-", result["instrument"] or "-", run["projectName"], run["name"]])
+        report(result, arguments.json, text)
+    print(f"{len(runs)} runs", file=sys.stderr)
+    return 0
+
+
 def report(result: dict, as_json: bool, text: str) -> None:
     print(json.dumps(result) if as_json else text, flush=True)
 
@@ -329,7 +366,7 @@ def login(arguments: argparse.Namespace) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="spectarr", description="Send files to Spectarr and fetch them back")
+    parser = argparse.ArgumentParser(prog="spectarr", description="Send files to Spectarr, find them, and fetch them back")
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     commands = parser.add_subparsers(dest="command", required=True)
 
@@ -347,6 +384,14 @@ def build_parser() -> argparse.ArgumentParser:
     fetch.add_argument("-o", "--output", type=Path, default=Path("."))
     fetch.add_argument("--format", help="Fetch this format, such as mzML, instead of the original files")
 
+    search = commands.add_parser("find", help="Search the library. Give the printed run IDs to spectarr get")
+    search.add_argument("words", nargs="*", help="Words that a run must all match: name, file, project, sample, organism, instrument")
+    search.add_argument("--project", help="Project name or ID")
+    search.add_argument("--instrument", help="Instrument model or a part of it, such as timsTOF")
+    search.add_argument("--method", help="Acquisition method: DDA, DIA, PRM or SRM")
+    search.add_argument("--after", metavar="YYYY-MM-DD", help="Acquired on this day or later")
+    search.add_argument("--before", metavar="YYYY-MM-DD", help="Acquired on this day or earlier")
+
     links = commands.add_parser("link", help="Link a project's original files from a mounted library into a folder")
     links.add_argument("project", help="Project name or ID")
     links.add_argument("directory", metavar="DIR", type=Path, help="Folder to fill with links")
@@ -358,8 +403,8 @@ def build_parser() -> argparse.ArgumentParser:
         help="DELETE a real file or folder that is in the way and link it instead, after all its files match the library by name, size and SHA-256",
     )
 
-    for item in (command, fetch, links):
-        item.add_argument("--json", action="store_true", help="Print one JSON object per file")
+    for item in (command, fetch, search, links):
+        item.add_argument("--json", action="store_true", help="Print one JSON object per line")
     for item in (command, fetch):
         item.add_argument("--quiet", action="store_true", help="Hide the progress display")
     return parser
@@ -375,7 +420,7 @@ def main() -> int:
 
             return link(arguments)
         client = Client(*load_login())
-        return (push if arguments.command == "push" else get)(client, arguments)
+        return {"push": push, "get": get, "find": find}[arguments.command](client, arguments)
     except KeyboardInterrupt:
         return 130
     except ApiError as error:

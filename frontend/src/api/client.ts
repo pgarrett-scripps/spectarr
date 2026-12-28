@@ -191,6 +191,8 @@ export interface RunListQuery {
   experimentId?: string
   query?: string
   assignmentStatus?: string
+  instrument?: string
+  method?: string
   offset?: number
   limit?: number
 }
@@ -200,6 +202,8 @@ export interface RunPage {
   total: number
   nextOffset: number | null
   experimentCounts: Record<string, number>
+  instruments: string[]
+  methods: string[]
 }
 
 async function allPages<T>(path: string): Promise<T[]> {
@@ -223,8 +227,10 @@ async function runPage(values: RunListQuery = {}): Promise<RunPage> {
   if (values.experimentId) parameters.set('experiment_id', values.experimentId)
   if (values.query) parameters.set('query', values.query)
   if (values.assignmentStatus) parameters.set('assignment_status', values.assignmentStatus)
-  const page = await request<{ items: unknown[], total: number, next_offset: number | null, experiment_counts: Record<string, number> }>(`/runs?${parameters}`)
-  return { items: page.items.map(item => normalizeRun(item)), total: page.total, nextOffset: page.next_offset, experimentCounts: page.experiment_counts }
+  if (values.instrument) parameters.set('instrument', values.instrument)
+  if (values.method) parameters.set('method', values.method)
+  const page = await request<{ items: unknown[], total: number, next_offset: number | null, experiment_counts: Record<string, number>, instruments: string[], methods: string[] }>(`/runs?${parameters}`)
+  return { items: page.items.map(item => normalizeRun(item)), total: page.total, nextOffset: page.next_offset, experimentCounts: page.experiment_counts, instruments: page.instruments, methods: page.methods }
 }
 
 async function allRuns(values: RunListQuery = {}): Promise<Run[]> {
@@ -343,6 +349,7 @@ function normalizeRun(value: unknown, artifacts?: unknown[]): Run {
     experimentName: textValue(item.experimentName, textValue(metadata.experiment_name, 'Unassigned')),
     sampleName: textValue(item.sampleName, textValue(metadata.sample_name, 'Unassigned')),
     instrument: textValue(item.instrument, textValue(metadata.instrument, 'Unknown')),
+    acquisitionMethod: textValue(item.acquisitionMethod) || undefined,
     acquiredAt: textValue(item.acquiredAt ?? item.acquired_at) || undefined,
     importedAt: textValue(item.importedAt ?? item.created_at, new Date().toISOString()),
     status: textValue(item.status, normalizedArtifacts.length ? 'ready' : 'warning') as RunStatus,

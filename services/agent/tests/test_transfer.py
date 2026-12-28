@@ -51,6 +51,33 @@ def absent() -> ApiError:
     return ApiError(404, "File is not in the incoming folder")
 
 
+class FindTests(unittest.TestCase):
+    def test_sends_filters_and_prints_run_ids(self) -> None:
+        run = {
+            "id": "r1", "name": "plasma-01", "projectName": "Plasma", "experimentName": "Pilot", "sampleName": "S1",
+            "instrument": "timsTOF Pro", "acquisitionMethod": "DIA", "acquiredAt": "2026-02-01T08:00:00",
+            "artifacts": [
+                {"role": "source", "original_filename": "plasma-01.d", "byte_size": 7},
+                {"role": "derived", "original_filename": "plasma-01.mzML", "byte_size": 9},
+            ],
+        }
+        client = FakeClient(found={"runs": [run]})
+        output = io.StringIO()
+        with patch.object(client, "all", wraps=client.all) as requests, redirect_stdout(output), redirect_stderr(io.StringIO()):
+            arguments = ["find", "plasma", "human", "--project", "plasma", "--method", "DIA", "--after", "2026-01-01"]
+            self.assertEqual(transfer.find(client, transfer.build_parser().parse_args(arguments)), 0)
+            self.assertEqual(transfer.find(client, transfer.build_parser().parse_args(["find", "--json"])), 0)
+        requests.assert_any_call("runs", query="plasma human", method="DIA", acquired_after="2026-01-01", project_id="p1")
+        text, line = output.getvalue().splitlines()
+        self.assertEqual(text, "r1  2026-02-01  DIA  timsTOF Pro  Plasma  plasma-01")
+        self.assertEqual(json.loads(line)["files"], ["plasma-01.d"])
+        self.assertEqual(json.loads(line)["bytes"], 7)
+
+    def test_unknown_project_is_an_error(self) -> None:
+        with self.assertRaisesRegex(transfer.TransferError, "Projects: Plasma"):
+            transfer.find(FakeClient(), transfer.build_parser().parse_args(["find", "--project", "nope"]))
+
+
 class TransferTests(unittest.TestCase):
     def setUp(self) -> None:
         folder = tempfile.TemporaryDirectory()

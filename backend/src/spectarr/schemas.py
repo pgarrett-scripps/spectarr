@@ -599,6 +599,16 @@ class SpectrumQuery(BaseModel):
         return self
 
 
+class AcquisitionWrite(BaseModel):
+    """What an original file says about its own acquisition. All values are optional."""
+
+    instrument: str | None = Field(default=None, max_length=255)
+    serial_number: str | None = Field(default=None, max_length=255)
+    acquired_at: str | None = Field(default=None, max_length=64)
+    method: Literal["DDA", "DIA", "PRM", "SRM"] | None = None
+    error: str | None = Field(default=None, max_length=2000)
+
+
 class ExtractRequest(BaseModel):
     extractor: str = "spectarr-extractor"
     schema_version: str = "1.0"

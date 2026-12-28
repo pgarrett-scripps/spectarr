@@ -1,6 +1,14 @@
-# Spectarr 0.7.2
+# Spectarr 0.8.0
 
-Spectarr 0.7.2 stores a SCIEX run as one run. The `.wiff` file and its `.wiff.scan` file now stay together, so SCIEX data can be viewed, converted and fetched back. Before, each file became its own run and neither could be opened. SCIEX runs imported by an older version have to be imported again. Update the `spectarr` command on each computer as well as the server.
+Spectarr 0.8.0 reads the instrument, the acquisition date and the method (DDA, DIA or PRM) from each original file, and makes them searchable.
+
+- **Search** covers instrument, method, organism, tissue, disease and label, besides names and files. Every word must match.
+- **SDRF tables** get these values in the standard columns. Values that you entered or imported are never replaced.
+- **`spectarr find`** searches the library from the command line, and the MCP tool `search_runs` takes the same filters.
+
+Some files do not state every value. Spectarr leaves those empty and never guesses. The date is the one the instrument showed when the run started.
+
+Version 0.7.2 stores a SCIEX run as one run. SCIEX runs imported by an older version have to be imported again.
 
 Version 0.7.1 added `spectarr link`, which fills a folder with links to a project's original files in a mounted library, so scripts can use them without a copy. It also fixed `spectarr push` for vendor folders that contain read-only folders.
 
@@ -15,7 +23,9 @@ Setup is described in `file-transfer.md`. The full list is in the changelog.
 
 ## Upgrading
 
-Back up and verify the installation before updating. When updating from 0.6.2 or older, `compose.yaml` has two new optional settings, `SPECTARR_RSYNC_INCOMING` and `SPECTARR_RSYNC_LIBRARY`. Replace the old `compose.yaml` to use them. There is no database migration.
+Back up and verify the installation before updating. When updating from 0.6.2 or older, `compose.yaml` has two new optional settings, `SPECTARR_RSYNC_INCOMING` and `SPECTARR_RSYNC_LIBRARY`. Replace the old `compose.yaml` to use them.
+
+The database gets two new columns at the first start. Existing runs are then read in the background, which takes a few seconds per file.
 
 When updating from 0.6.1 or older, every mzML file is indexed again in the background, one at a time. A file's scan list is unavailable until its turn. A test library with 312 mzML files (102 GB) takes about 7 hours.
 

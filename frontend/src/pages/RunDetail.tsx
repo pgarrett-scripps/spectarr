@@ -72,6 +72,7 @@ function RunOverview({ run }: { run: Run }) {
     ['Sample', known(run.sampleName)],
     ['Experiment', known(run.experimentName)],
     ['Instrument', known(run.instrument)],
+    ['Method', run.acquisitionMethod],
     ['Acquired', run.acquiredAt && new Date(run.acquiredAt).toLocaleString()],
     ['Imported', new Date(run.importedAt).toLocaleString()],
     ['Size', formatBytes(run.sizeBytes)]

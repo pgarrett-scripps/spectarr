@@ -4,7 +4,7 @@ This package exposes Spectarr library resources and tools over MCP standard inpu
 
 Read operations are available by default. They cover runs, artifacts, latest metadata extractions, QC summaries, instrument agent status, automation rules, named processing profiles, processing batches, audit status, and event outbox status.
 
-For file discovery, use `list_projects`, `list_experiments`, and scoped `search_runs`, then `list_run_artifacts` and `resolve_artifact`. Search includes original filenames, managed paths, stable IDs, and full SHA-256 digests. Results contain `items`, `total`, and `next_offset`. Continue until `next_offset` is null when enumerating a library. Resolved paths explicitly belong to the API server and may be inside a container. See the [file-discovery contract](../../docs/agent-file-discovery.md).
+For file discovery, use `list_projects`, `list_experiments`, and scoped `search_runs`, then `list_run_artifacts` and `resolve_artifact`. Search includes original filenames, managed paths, instruments, acquisition methods, SDRF values, stable IDs, and full SHA-256 digests. Results contain `items`, `total`, and `next_offset`. Continue until `next_offset` is null when enumerating a library. Resolved paths explicitly belong to the API server and may be inside a container. See the [file-discovery contract](../../docs/agent-file-discovery.md).
 
 Read mode advertises only read tools. Availability checks do not reverify file checksums. Directory bundles require filesystem access rather than the single-file download endpoint.
 
