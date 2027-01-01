@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import sys
 import time
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
@@ -23,7 +24,7 @@ from uuid import NAMESPACE_URL, uuid5
 from . import __version__
 from .api import ApiError, SpectarrAgentApi
 from .config import DEFAULT_FILE_SUFFIXES, AgentConfig
-from .discovery import AcquisitionScanner, Candidate, Snapshot, bundle_files, sciex_run
+from .discovery import AcquisitionChanged, AcquisitionScanner, Candidate, Snapshot, bundle_files, hash_file, sciex_run
 
 TRANSFER_ATTEMPTS = 6
 IMPORT_WAIT_SECONDS = 6 * 3600
@@ -274,7 +275,7 @@ def push(client: Client, arguments: argparse.Namespace) -> int:
                 raise
             failed += 1
             result["error"] = str(error)
-        report(result, arguments.json, f"{item.path.name}: " + (result.get("error") or f"imported as run {result.get('run_id')}"))
+        report(result, arguments.json, f"{item.path.name}: " + (result.get("error") or f"in the library as run {result.get('run_id')}"))
     return 1 if failed else 0
 
 
@@ -293,6 +294,15 @@ def find_artifacts(client: Client, identifier: str) -> list[dict]:
     return [item for run in runs for item in client.get(f"runs/{run}/artifacts")]
 
 
+def check_way(target: Path, artifact: dict) -> None:
+    """Refuse to write over a file that differs from the library. A repeated or interrupted fetch goes on."""
+    manifest = artifact["bundle_manifest"]
+    wanted = {target / item["path"]: item["sha256"] for item in manifest["files"]} if manifest else {target: artifact["sha256"]}
+    for path, checksum in wanted.items():
+        if os.path.lexists(path) and not (path.is_file() and hash_file(path)[0] == checksum):
+            raise TransferError(f"Kept: {path} is in the way and differs from the library. Choose another folder with -o")
+
+
 def get(client: Client, arguments: argparse.Namespace) -> int:
     chosen: dict[str, dict] = {}
     for identifier in arguments.ids:
@@ -309,6 +319,8 @@ def get(client: Client, arguments: argparse.Namespace) -> int:
     if not chosen:
         raise TransferError("No matching files")
     arguments.output.mkdir(parents=True, exist_ok=True)
+    output = arguments.output.resolve()
+    names = Counter(item["original_filename"].casefold() for item in chosen.values())
     failed = 0
     for number, artifact in enumerate(chosen.values(), 1):
         print(f"[{number}/{len(chosen)}] {artifact['original_filename']}", file=sys.stderr)
@@ -317,15 +329,25 @@ def get(client: Client, arguments: argparse.Namespace) -> int:
             source = client.get(f"artifacts/{artifact['id']}/access").get("rsync_source")
             if not source:
                 raise TransferError("This file is not in the library, or the server has no direct transfer set up")
-            name = source.rsplit("/", 1)[-1]
-            if artifact["format"] == "WIFF" and artifact["bundle_manifest"]:
-                # A SCIEX run is stored as a folder. Its files keep their names and only work side by side.
-                source, name = f"{source}/", artifact["original_filename"]
-            # The trailing slash makes rsync write into the folder and never replace it.
+            name = artifact["original_filename"]
+            if names[name.casefold()] > 1 or Path(name).name != name:
+                # The name in the library is unique.
+                name = source.rsplit("/", 1)[-1]
+            target = folder = output / name
+            if artifact["bundle_manifest"]:
+                # The slashes make rsync fill the folder under its new name.
+                source = f"{source}/"
+                if artifact["format"] == "WIFF" and name == artifact["original_filename"]:
+                    # A SCIEX run is stored as a folder. Its files only work side by side.
+                    folder = output
+            check_way(folder, artifact)
             # Library files are read-only. The fetched copy belongs to the user.
-            run_rsync(["--partial-dir=.rsync-partial", "--chmod=u+w", "--", source, f"{arguments.output.resolve()}{os.sep}"], quiet=arguments.quiet)
-            result.update(file=str(arguments.output.resolve() / name), sha256=artifact["sha256"])
-        except (ApiError, TransferError, OSError) as error:
+            run_rsync(
+                ["--partial-dir=.rsync-partial", "--chmod=u+w", "--", source, f"{folder}{os.sep if artifact['bundle_manifest'] else ''}"],
+                quiet=arguments.quiet,
+            )
+            result.update(file=str(target), sha256=artifact["sha256"])
+        except (ApiError, AcquisitionChanged, TransferError, OSError) as error:
             failed += 1
             result["error"] = str(error)
         report(result, arguments.json, result.get("error") or result["file"])

@@ -10,6 +10,7 @@ from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Header, HTTPException, Request, status
 from pydantic import BaseModel, Field
+from sqlalchemy import select
 
 from .api import (
     SessionDep,
@@ -24,7 +25,7 @@ from .api import (
 )
 from .auth import require_visible
 from .locking import file_lock
-from .models import Artifact, ArtifactRole, Experiment
+from .models import Artifact, ArtifactRole, ArtifactState, Experiment, Run
 from .schemas import ArtifactRead, RunCreate
 from .sciex import require_sciex_source
 from .storage import LocalArtifactStorage, source_signature
@@ -72,6 +73,7 @@ def import_incoming(
 ) -> Artifact:
     """Move a file from the incoming folder into the library as a new run.
 
+    An original that the experiment already has, under any name, is not added again. Its run stays as it is.
     The data is read once for its checksum and never copied when both folders share a file system.
     """
     require_visible(session, request.state.principal, Experiment, [payload.experiment_id], write=True)
@@ -105,6 +107,17 @@ def import_incoming(
                 stored = storage.ingest_path(source, link=True)
             except (OSError, ValueError) as error:
                 raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(error)) from error
+            same = session.scalar(
+                select(Artifact).join(Artifact.run).where(
+                    Run.experiment_id == payload.experiment_id,
+                    Artifact.sha256 == stored.sha256,
+                    Artifact.role == ArtifactRole.SOURCE,
+                    Artifact.state == ArtifactState.READY,
+                ).order_by(Artifact.created_at)
+            )
+            if same is not None:
+                remove_imported(storage, source, root, same.storage_key)
+                return same
             run = create_run(
                 RunCreate(
                     experiment_id=payload.experiment_id, name=payload.run_name or default_run_name(source),

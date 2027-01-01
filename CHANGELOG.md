@@ -2,6 +2,11 @@
 
 All notable changes to Spectarr will be documented in this file. Releases follow Semantic Versioning.
 
+## 0.9.2 - 2026-12-31
+
+- `spectarr get` saves files under their original names, without the library's ID. When two fetched files have the same name, both keep the ID. It no longer writes over a different file that is already in the folder.
+- Importing a file that the experiment already has does not create a second run, also when the file was renamed. This covers `spectarr push` and the MCP tool `import_incoming_file`.
+
 ## 0.9.1 - 2026-12-28
 
 - `spectarr link` connects the library by itself, read-only and with the SSH key that `push` and `get` use. It needs `sshfs`, but no administrator rights, network drive or second password. Copy the new `scripts/spectarr-rsync-gate` to the storage machine to allow it.

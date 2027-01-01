@@ -1,6 +1,6 @@
 """Spectarr conversion service."""
 
-__version__ = "0.9.1"
+__version__ = "0.9.2"
 
 from .models import ConversionRequest, ConversionResult, OutputArtifact, OutputFormat
 from .rawbridge import RawbridgeRunner
