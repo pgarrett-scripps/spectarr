@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import os
+import shutil
 import tempfile
 import unittest
 from argparse import Namespace
@@ -202,15 +204,15 @@ class TransferTests(unittest.TestCase):
     def test_get_fetches_source_files_of_a_run(self) -> None:
         def item(identifier, role, format_name):
             return {"id": identifier, "run_id": "r1", "role": role, "format": format_name, "state": "ready",
-                    "original_filename": identifier, "sha256": "0"}
+                    "original_filename": "a b." + format_name, "sha256": "0", "bundle_manifest": None}
 
         found = {
             "runs/r1": {"id": "r1"},
             "runs/r1/artifacts": [item("raw", "source", "RAW"), item("mzml", "derived", "mzML")],
-            "artifacts/raw/access": {"rsync_source": "ty@storage:p/raw/a b.raw"},
-            "artifacts/mzml/access": {"rsync_source": "ty@storage:p/mzml/a b.mzML"},
+            "artifacts/raw/access": {"rsync_source": "ty@storage:p/raw/a b__1.RAW"},
+            "artifacts/mzml/access": {"rsync_source": "ty@storage:p/mzml/a b__1.mzML"},
         }
-        for wanted, expected in ((None, "a b.raw"), ("mzml", "a b.mzML")):
+        for wanted, expected in ((None, "a b.RAW"), ("mzml", "a b.mzML")):
             arguments = Namespace(ids=["r1"], output=self.root / "out", format=wanted, json=True, quiet=True)
             output = io.StringIO()
             with patch.object(transfer, "run_rsync") as rsync, redirect_stdout(output), redirect_stderr(io.StringIO()):
@@ -225,6 +227,62 @@ class TransferTests(unittest.TestCase):
             self.assertEqual(transfer.get(FakeClient(found=found), arguments), 0)
         self.assertEqual(rsync.call_args.args[0][-2], "ty@storage:p/raw/a__1.wiff/")
         self.assertEqual(json.loads(output.getvalue())["file"], str(self.root / "out" / "a.wiff"))
+
+    @unittest.skipUnless(shutil.which("rsync"), "rsync is not installed")
+    def test_get_keeps_original_names_and_never_overwrites_other_files(self) -> None:
+        library, out = self.root / "library", self.root / "out"
+        found: dict = {"projects/p1": {"id": "p1"}, "runs": []}
+
+        def add(run: str, name: str, files: dict[str, bytes]) -> None:
+            stored = library / f"{Path(name).stem}__{run}{Path(name).suffix}"
+            facts = []
+            for relative, content in files.items():
+                path = stored / relative
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(content)
+                facts.append({"path": relative, "sha256": hashlib.sha256(content).hexdigest()})
+            folder = list(files) != [""]
+            found["runs"].append({"id": run})
+            found[f"runs/{run}/artifacts"] = [{
+                "id": run, "run_id": run, "role": "source", "state": "ready", "format": Path(name).suffix[1:].upper(),
+                "original_filename": name, "sha256": facts[0]["sha256"], "bundle_manifest": {"files": facts} if folder else None,
+            }]
+            found[f"artifacts/{run}/access"] = {"rsync_source": str(stored)}
+
+        add("r1", "one.raw", {"": b"one"})
+        add("r2", "two.d", {"analysis.tdf": b"tdf", "1.m/method": b"method"})
+        add("r3", "three.wiff", {"three.wiff": b"wiff", "three.wiff.scan": b"scan"})
+        add("r4", "same.raw", {"": b"first"})
+        add("r5", "same.raw", {"": b"second"})
+        add("r6", "pair.wiff", {"pair.wiff": b"a", "pair.wiff.scan": b"a"})
+        add("r7", "pair.wiff", {"pair.wiff": b"b", "pair.wiff.scan": b"b"})
+
+        def get() -> tuple[int, list[dict]]:
+            arguments = Namespace(ids=["p1"], output=out, format=None, json=True, quiet=True)
+            output = io.StringIO()
+            # rsync needs a real file for its messages.
+            with open(os.devnull, "w") as messages, redirect_stdout(output), redirect_stderr(messages):
+                code = transfer.get(FakeClient(found=found), arguments)
+            return code, [json.loads(line) for line in output.getvalue().splitlines()]
+
+        expected = {
+            "one.raw": b"one", "two.d/analysis.tdf": b"tdf", "two.d/1.m/method": b"method",
+            "three.wiff": b"wiff", "three.wiff.scan": b"scan", "same__r4.raw": b"first", "same__r5.raw": b"second",
+            "pair__r6.wiff/pair.wiff": b"a", "pair__r6.wiff/pair.wiff.scan": b"a",
+            "pair__r7.wiff/pair.wiff": b"b", "pair__r7.wiff/pair.wiff.scan": b"b",
+        }
+        # The second round finds the files of the first one.
+        for _ in range(2):
+            code, lines = get()
+            self.assertEqual(code, 0, lines)
+            self.assertEqual({str(path.relative_to(out)): path.read_bytes() for path in out.rglob("*") if path.is_file()}, expected)
+            self.assertTrue(all(Path(line["file"]).exists() for line in lines))
+        (out / "one.raw").write_bytes(b"own")
+        (out / "two.d" / "analysis.tdf").write_bytes(b"edited")
+        code, lines = get()
+        self.assertEqual((code, len([line for line in lines if "in the way" in line.get("error", "")])), (1, 2))
+        self.assertEqual((out / "one.raw").read_bytes(), b"own")
+        self.assertEqual((out / "two.d" / "analysis.tdf").read_bytes(), b"edited")
 
     def test_rsync_retries_network_errors_only(self) -> None:
         for codes, calls in (([255, 0], 2), ([1], 1)):

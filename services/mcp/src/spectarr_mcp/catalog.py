@@ -410,6 +410,7 @@ TOOLS = [
         "name": "import_incoming_file",
         "description": (
             "Move a completely copied file or vendor folder from the incoming folder into the library as a new run. "
+            "If the experiment already has the same file, its existing run is returned. "
             "Pass the original size so an incomplete copy is refused. Requires write mode and explicit confirmation."
         ),
         "inputSchema": {

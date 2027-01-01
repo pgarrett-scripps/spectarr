@@ -152,6 +152,26 @@ async def test_repeated_key_returns_the_first_import(client, hierarchy, incoming
 
 
 @pytest.mark.anyio
+async def test_same_data_under_another_name_is_not_added_twice(client, hierarchy, incoming):
+    async def send(name, experiment=hierarchy["experiment_id"], content=MGF):
+        source = place(incoming, name, content)
+        response = await client.post(URL, json={**body(source, incoming, hierarchy), "experiment_id": experiment})
+        assert response.status_code == 201, response.text
+        assert not source.parent.exists()
+        return response.json()
+
+    first = await send("sample.mgf")
+    again = await send("sample__1234.mgf")
+    assert (again["id"], again["original_filename"]) == (first["id"], "sample.mgf")
+    stored = get_settings().storage_root / first["storage_key"]
+    assert stored.read_bytes() == MGF
+    assert stored.stat().st_mode & 0o777 == 0o444
+    other = await client.post("/api/v1/experiments", json={"project_id": hierarchy["project_id"], "name": "Other"})
+    assert (await send("sample.mgf", other.json()["id"]))["id"] != first["id"]
+    assert (await send("sample.mgf", content=MGF + b"\n"))["id"] != first["id"]
+
+
+@pytest.mark.anyio
 async def test_incomplete_file_is_kept_and_creates_no_run(client, hierarchy, incoming):
     source = place(incoming, "partial.mgf")
     with SessionLocal() as session:
